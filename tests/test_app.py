@@ -54,3 +54,8 @@ def test_older_jobs_are_marked_once(tmp_path):
     d = DB(tmp_path / "x.db"); d.run("DELETE FROM settings")
     for s in ("1 container update available; 2 updated", "0 packages waiting", "0 updated, failed: x"): d.run("INSERT INTO jobs(kind,title,trigger,params,status,summary,created) VALUES('c','c','c','{}','done',?,1)", s)
     assert len(DB(tmp_path / "x.db").all("SELECT * FROM changes")) == 1
+
+def test_cleanup_filter(c):
+    e, db = c.app.state.engine, c.app.state.db; ids = [e.enqueue(k, k) for k in ("check", "upgrade", "cleanup")]
+    e.changed("container", "a/b", "1", "2", job=ids[0]); e.changed("image", "x:1", "abc", None, "deleted", job=ids[1])
+    assert {j["id"] for j in c.get("/api/activity?only=cleanups").json()["jobs"]} == set(ids[1:])

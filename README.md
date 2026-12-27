@@ -117,7 +117,7 @@ Ordinary packages waiting for the button and unreachable vulnerability feeds are
 
 ## Activity
 
-Every action is kept with its log, except critical checks that found nothing. **Changes only** shows what was really modified: containers with old and new version, edited compose files, packages (compared before and after, so failed installs are covered too), deleted images, restarts, and changes to rules and settings. Checks are kept for 90 days, changes for two years. Changes made outside Upkeep, for example with `apt` in a terminal, are not recorded.
+Every action is kept with its log, except critical checks that found nothing. **Changes only** shows what was really modified: containers with old and new version, edited compose files, packages (compared before and after, so failed installs are covered too), deleted images, restarts, and changes to rules and settings. **Cleanups** lists the deleted images and how much space each could free. Checks are kept for 90 days, changes for two years. Changes made outside Upkeep, for example with `apt` in a terminal, are not recorded.
 
 ## What it does not update
 

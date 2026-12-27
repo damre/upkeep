@@ -26,6 +26,11 @@ def next_run(cron: str, after: float) -> float:
     return croniter(cron, datetime.fromtimestamp(after).astimezone()).get_next(float)
 
 
+def freed(size: int) -> str:
+    """Images can share layers, so their size is the most that deleting them can free."""
+    return f"Freed up to {size / 1e9:.1f} GB" if size >= 1e9 else f"Freed up to {size / 1e6:.0f} MB"
+
+
 class Engine:
     def __init__(self, db: DB, data: Path):
         self.db, self.data = db, data
@@ -536,10 +541,11 @@ class Engine:
             used = docker.used_images()
             keep = []
             for o in old:
+                size = (docker.inspect_image(o["id"]) or {}).get("Size")  # None if someone else deleted it already
                 if not docker.drop_image(o["id"], o["ref"], used, log):
                     keep.append(o)
-                elif not docker.inspect_image(o["id"]):
-                    self.changed("image", o["ref"], o["id"][7:19], None, "deleted")
+                elif size is not None and not docker.inspect_image(o["id"]):
+                    self.changed("image", o["ref"], o["id"][7:19], None, "deleted", freed(size))
             self.db.set("old_images", keep)
         except CommandError as e:  # tidying up must never fail an update
             log(f"Could not delete old images: {e}")
@@ -556,10 +562,11 @@ class Engine:
     def job_cleanup(self, log, jid):
         before = self.measure_old()
         self.clean_old(log, force=True)
-        loose = {i["Id"] for i in docker.untagged_images()}
+        loose = {i["Id"]: i.get("Size", 0) for i in docker.untagged_images()}
         docker.prune_untagged(log)
-        if gone := len(loose - {i["Id"] for i in docker.untagged_images()}):
-            self.changed("image", f"{gone} untagged images", result="deleted")
+        if gone := loose.keys() - {i["Id"] for i in docker.untagged_images()}:
+            self.changed("image", f"{len(gone)} untagged image{'s' * (len(gone) != 1)}", result="deleted",
+                         detail=freed(sum(loose[i] for i in gone)))
         after = self.measure_old()
         return "done", f"{before['count'] - after['count']} old images deleted"
 

@@ -208,3 +208,11 @@ def test_changes_are_kept_longer(world):
     db = world.e.db; ids = [db.run("INSERT INTO jobs(kind,title,trigger,params,status,created,finished) VALUES('x','x','x','{}','done',?,1)", time.time() - days * 86400) for days in (100, 100, 800)]
     for i in ids[1:]: world.e.changed("server", "Restart", job=i)
     world.e.forget_old(); assert [j["id"] for j in db.all("SELECT id FROM jobs")] == [ids[1]]
+
+def test_cleanups_are_listed_with_size(world):
+    w = world; setup(w); w.release("me/app:1.0.1", "a1"); w.e.db.set("prune_images", False); job(w, "check", packages=False); job(w, "check", packages=False, auto=True)
+    q = lambda: w.e.db.all("SELECT j.kind, c.item, c.detail FROM changes c JOIN jobs j ON j.id=c.job_id WHERE c.kind='image'")
+    assert q() == []; job(w, "cleanup"); assert q() == [{"kind": "cleanup", "item": "me/app:1.0.0", "detail": "Freed up to 0 MB"}]
+    from upkeep.engine import freed
+    assert freed(1_540_000_000) == "Freed up to 1.5 GB" and freed(42_000_000) == "Freed up to 42 MB"
+    w.e.remember_old("sha256:img-gone", "me/app:0.9"); job(w, "cleanup"); assert len(q()) == 1

@@ -203,8 +203,10 @@ def create_app(data: Path, background: bool = True, team: str = "", aud: str = "
                          "critical": next_run(settings["critical_cron"], now) if settings["auto_critical"] else None}}
 
     @app.get("/api/activity")
-    def activity(only: Literal["all", "changes", "failed"] = "all", limit: int = Query(50, ge=1, le=1000)):
-        where = {"all": "1", "changes": "id IN (SELECT job_id FROM changes)", "failed": "status IN ('failed','held')"}[only]
+    def activity(only: Literal["all", "changes", "cleanups", "failed"] = "all", limit: int = Query(50, ge=1, le=1000)):
+        where = {"all": "1", "changes": "id IN (SELECT job_id FROM changes)",
+                 "cleanups": "kind='cleanup' OR id IN (SELECT job_id FROM changes WHERE kind='image')",
+                 "failed": "status IN ('failed','held')"}[only]
         jobs = db.all("SELECT id,kind,title,trigger,status,summary,created,started,finished FROM jobs "
                       f"WHERE {where} ORDER BY id DESC LIMIT ?", limit + 1)
         for j in jobs[:limit]:
