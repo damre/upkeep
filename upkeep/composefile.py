@@ -1,6 +1,6 @@
 """Find compose files and change image versions in them without touching anything else."""
 from __future__ import annotations
-import os, re, shutil, tempfile
+import os, re, shutil, tempfile, time
 from pathlib import Path
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
@@ -82,10 +82,14 @@ def _bump(text: str, old, new) -> list[str]:
     """Possible new spellings of `text` when moving from one ref to another."""
     out = [text]
     if old.tag and new.tag:
-        out = [text.replace(old.tag, new.tag)]
+        pairs = [(old.tag, new.tag)]
         a, b = parse_tag(old.tag), parse_tag(new.tag)
         if a and b:
-            out.append(text.replace(".".join(map(str, a.nums)), ".".join(map(str, b.nums))))
+            pairs.append((".".join(map(str, a.nums)), ".".join(map(str, b.nums))))
+        # The tag is the last match before any digest: `myreg:5000/app:5` has two 5s, and only one is the tag
+        head, at, tail = text.partition("@")
+        last = lambda x, y: y.join(head.rsplit(x, 1)) + at + tail
+        out = [last(x, y) for x, y in pairs] + [text.replace(x, y) for x, y in pairs]
     if old.digest and new.digest:
         out = [o.replace(old.digest, new.digest) for o in out]
     return out
@@ -181,6 +185,16 @@ def backup(paths: list[str], dest: Path) -> dict[str, str]:
             saved[p] = _read(p)
             shutil.copy2(p, dest / f"{i}-{os.path.basename(p)}")
     return saved
+
+
+def prune_backups(root: Path, days: int = 90):
+    """Backups hold copies of .env files, so they are not kept for ever."""
+    try:
+        for d in root.iterdir():
+            if d.is_dir() and not d.is_symlink() and time.time() - d.stat().st_mtime > days * 86400:
+                shutil.rmtree(d, ignore_errors=True)
+    except OSError:
+        pass
 
 
 def restore(saved: dict[str, str]):

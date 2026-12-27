@@ -55,7 +55,7 @@ class FeedError(Exception):
 
 # ---- versions in advisories -------------------------------------------------------
 _V = re.compile(r"v?(\d+(?:\.\d+)*)(?:[-_.]?((?:alpha|beta|rc|pre|dev)[\w.]*))?", re.I)
-_BOUND = re.compile(r"(<=|>=|<|>|=)\s*(v?\d[\w.\-]*)")
+_BOUND = re.compile(r"(<=|>=|<|>|(?<![!=])==?)\s*(v?\d[\w.\-]*)")
 
 
 def vkey(s: str | None):
@@ -70,12 +70,18 @@ def vkey(s: str | None):
 def affected(version: str | None, ranges: str | None) -> bool:
     """Is a version inside a free-form range such as `>= 3.6.0 and <3.11.3; < 3.5.3`?"""
     v = vkey(version)
-    if v is None or not ranges:
+    if v is None or not ranges or not ranges.strip():
         return False
+    whole = ranges.strip().lower()
+    if whole in ("*", "all", "all versions"):
+        return True
+    if re.fullmatch(r"v?\d[\w.\-]*", whole):  # one exact version, written without `=`
+        return vkey(whole) == v
     test = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b,
             ">=": lambda a, b: a >= b, "=": lambda a, b: a == b}
     groups: list[list] = []
     for op, b in _BOUND.findall(ranges):
+        op = "=" if op == "==" else op
         opens = op in (">", ">=", "=")
         # A lower bound starts a new interval, and so does an upper bound after a complete one
         if opens or not groups or groups[-1][-1][0] not in (">", ">="):
@@ -229,8 +235,27 @@ class Security:
 
     def advisories(self, repo: str) -> list[dict]:
         def load():
-            return self._changed(f"https://api.github.com/repos/{repo}/security-advisories",
-                                 {"state": "published", "per_page": 100}) or []
+            # Newest first, 100 a page. Projects such as Nextcloud have more than one page
+            url = f"https://api.github.com/repos/{repo}/security-advisories"
+            old = self.etags.get(url)
+            r = self.http.get(url, params={"state": "published", "per_page": 100},
+                              headers={"If-None-Match": old[0]} if old else {})
+            if r.status_code == 304 and old:
+                return old[1]
+            if r.status_code == 404:
+                return []
+            r.raise_for_status()
+            out, etag = list(r.json()), r.headers.get("etag")
+            for _ in range(9):
+                more = re.search(r'<([^>]+)>;\s*rel="next"', r.headers.get("link", ""))
+                if not more or not more[1].startswith("https://api.github.com/"):
+                    break
+                r = self.http.get(more[1])
+                r.raise_for_status()
+                out += r.json()
+            if etag:
+                self.etags[url] = (etag, out)
+            return out
         return self._json(f"gh {repo}", self.ttl, load, "GitHub advisories")
 
     def repo_findings(self, repo: str, old: str, new: str | None, exposed: bool) -> list[dict]:

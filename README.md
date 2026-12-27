@@ -48,6 +48,7 @@ Add a folder, which is scanned for compose files up to five levels deep, or a si
 - Projects started with several compose files are updated with the same files.
 - Only running services are updated. Stopped ones are listed but left alone.
 - Images built on the server are not updated.
+- If you edit an image in a compose file and have not applied it yet, Upkeep says so and leaves that service alone until you run `docker compose up -d` or undo the edit.
 - Private registries work with logins stored by `docker login`, for the owner of the project folder or for root. Credential helpers are not supported.
 
 ## Schedule
@@ -60,7 +61,7 @@ All schedules use cron format and the server's time zone.
 | Critical security fixes | every 3 hours, at a quarter past |
 | Full upgrade | off. Sunday at 03:00 once switched on |
 
-System packages can have their own schedule, and so can each folder, project and image. Automatic updates are installed right after the check, and there are separate switches to turn them off for containers, easy packages and critical fixes.
+System packages can have their own schedule, and so can each folder, project and image. Automatic updates are installed right after the check, and there are separate switches to turn them off for containers, easy packages and critical fixes. With the switch for critical fixes off, the check still runs and sends you a message.
 
 ## Pausing
 
@@ -85,7 +86,7 @@ Tags such as `latest` have no version, so Upkeep compares the version labels ins
 
 There are also a waiting time in days, counted from when Upkeep first sees a version, and a filter for tags. The first check of a new folder only looks; automatic updates start with the next scheduled check.
 
-If an updated container does not stay up, or fails a health check it passed before, Upkeep restores the compose file and the old image, and does not try that version again by itself. **A rollback cannot undo changes an app made to its database**, so keep backups. Copies of edited files are in `/var/lib/upkeep/backups`.
+If an updated container does not stay up, or fails a health check it passed before, Upkeep restores the compose file and the old image, and does not try that version again by itself. Smaller updates that its rules allow are still installed. Copies of the files it edits are kept for 90 days. **A rollback cannot undo changes an app made to its database**, so keep backups. Copies of edited files are in `/var/lib/upkeep/backups`.
 
 The replaced image is deleted as soon as the new version works, unless a container still uses it or it carries another tag. Updates are skipped when free disk space drops below a limit (5 GB by default). **Clean up now** also deletes other untagged images that no container uses. Volumes are never deleted.
 
@@ -93,7 +94,7 @@ The replaced image is deleted as soon as the new version works, unless a contain
 
 A package is "easy" when installing it needs no reboot, restarts no running service, and brings in nothing that does. You can list packages that should never count as easy. The dashboard shows why each of the others is waiting.
 
-A full upgrade runs `apt-get dist-upgrade`, removes unused packages, clears the package cache and refreshes snaps if there are any. It shows first what would be removed, and stops if that list grows. Containers are not updated, but upgrading Docker itself may restart them.
+A full upgrade runs `apt-get dist-upgrade`, removes unused packages, clears the package cache and refreshes snaps if there are any. It shows first what would be removed, and stops if that list grows. Packages that only become unused during the upgrade, such as an old kernel, are kept and listed the next time. Containers are not updated, but upgrading Docker itself may restart them.
 
 ## Restarting
 

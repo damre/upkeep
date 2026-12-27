@@ -189,14 +189,25 @@ def install_critical(names: list[str], log):
             capture(["apt-mark", "auto", *was_auto])
 
 
-def full_upgrade(allowed_removals: list[str], snaps: bool, log):
+def full_upgrade(allowed_removals: list[str], snaps: bool, log, allowed_unused: list[str] | None = None):
+    """allowed_unused: the unused packages the user saw before starting. None allows any."""
     _, removals = simulate("dist-upgrade")
     extra = sorted(set(removals) - set(allowed_removals))
     if extra:
         raise CommandError("The upgrade would now remove packages you have not confirmed: " + ", ".join(extra))
     env = {**APT_ENV, "NEEDRESTART_SUSPEND": "1"}  # the reboot, or the next one, restarts everything
     stream([*APT, "dist-upgrade"], log, env=env, isolate=True, timeout=7200)
-    stream([*APT, "autoremove", "--purge"], log, env=env, isolate=True)
+    # The upgrade itself leaves more packages unused, old kernels for example, which nobody has seen yet
+    _, unused = simulate("autoremove")
+    extra = sorted(set(unused) - set(allowed_unused)) if allowed_unused is not None else []
+    if not extra:
+        stream([*APT, "autoremove", "--purge"], log, env=env, isolate=True)
+    else:
+        log(f"Kept {len(extra)} packages that became unused during this upgrade: {', '.join(extra)}. "
+            "The next full upgrade lists them before it removes them")
+        seen = sorted(set(unused) & set(allowed_unused))
+        if seen and set(simulate("purge", *seen)[1]) <= set(seen):
+            stream([*APT, "purge", *seen], log, env=env, isolate=True)
     stream([*APT, "clean"], log, env=env, isolate=True)
     if snaps and shutil.which("snap"):
         try:

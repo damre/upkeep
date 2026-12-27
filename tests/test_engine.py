@@ -190,7 +190,7 @@ def test_container_changes_are_recorded(world):
     w = world; d = setup(w); w.release("me/app:1.0.1", "a1"); job(w, "check", packages=False); assert ch(w) == []
     job(w, "check", packages=False, auto=True)
     assert ch(w) == [("container", "proj/app", "1.0.0", "1.0.1", "updated"), ("image", "me/app:1.0.0", "img-a0"[0:12], None, "deleted")] and str(d) in w.e.db.one("SELECT detail FROM changes")["detail"]
-    w.release("me/app:1.0.2", "bad"); w.s["broken"] = ["sha256:img-bad"]; w.save(); job(w, "check", packages=False, auto=True)
+    w.load(); w.release("me/app:1.0.2", "bad"); w.s["broken"] = ["sha256:img-bad"]; w.save(); job(w, "check", packages=False, auto=True)
     assert ("container", "proj/app", "1.0.1", "1.0.2", "rolled back") in ch(w)
 
 def test_package_changes_are_recorded_even_on_failure(world, monkeypatch):
@@ -240,9 +240,9 @@ def test_resume_updates_on_next_run(world):
     w.e.db.set("paused", False); job(w, "check", packages=False, auto=True); assert not w.img("app")["targets"]
 
 def test_scheduled_full_upgrade(world, monkeypatch):
-    w = world; e, db = w.e, w.e.db; steps = []; db.set("auto_critical", False); db.set("check_cron", "0 0 1 1 *"); why = [None]; vers = [{"a": "1"}]
+    w = world; e, db = w.e, w.e.db; steps = []; db.set("critical_cron", "0 0 1 1 *"); db.set("check_cron", "0 0 1 1 *"); why = [None]; vers = [{"a": "1"}]
     for n in ("refresh", "reboot"): monkeypatch.setattr(system, n, lambda *a, n=n: steps.append(n))
-    monkeypatch.setattr(system, "full_upgrade", lambda removals, snaps, log: steps.append(("up", removals)))
+    monkeypatch.setattr(system, "full_upgrade", lambda removals, snaps, log, unused=None: steps.append(("up", removals)))
     monkeypatch.setattr(system, "installed", lambda: vers.pop(0) if len(vers) > 1 else vers[0]); monkeypatch.setattr(system, "stale_services", lambda: []); monkeypatch.setattr(system, "has_needrestart", lambda: True)
     monkeypatch.setattr(system, "reboot_required", lambda: why[0]); e.read_system = lambda: None; monkeypatch.setattr(system, "ARCH", False)
     sun = time.mktime((2026, 12, 27, 3, 0, 0, 0, 0, -1)); q = lambda: db.all("SELECT * FROM jobs WHERE kind='full' AND trigger='schedule'")
@@ -267,3 +267,26 @@ def test_restart_reasons(world, monkeypatch):
     w = world; r = w.e.restart_reason; m = monkeypatch.setattr; m(system, "ARCH", False); m(system, "reboot_required", lambda: None); m(system, "stale_services", lambda: []); m(system, "has_needrestart", lambda: True)
     assert r(3) is None; m(system, "has_needrestart", lambda: False); assert r(3) and not r(0)
     m(system, "stale_services", lambda: ["ssh"]); assert "old libraries" in r(0); m(system, "stale_services", lambda: []); w.e.db.set("full_always_restart", True); assert r(0)
+
+def test_unapplied_file_edit_is_not_installed(world):
+    w = world; w.release("me/x:1.0", "one"); w.release("me/x:2.0", "two"); w.e.db.set("rule", "always")
+    d = w.project("p", "services:\n  x:\n    image: me/x:2.0\n", {"x": ("me/x:1.0", w.image("me/x:1.0", "one"))}); w.add(d)
+    job(w, "check", packages=False, auto=True); i = w.img("x")
+    assert not i["targets"] and "container runs me/x:1.0" in i["error"] and w.load()["containers"][0]["Image"] == "sha256:img-one"
+    w.e.db.update("images", i["id"], targets=json.dumps([{"tag": "2.0", "digest": "sha256:two", "level": "patch", "version": None, "first_seen": 0}]))
+    assert "Upkeep does not apply your edits" in job(w, "upgrade")["summary"] and w.load()["containers"][0]["Image"] == "sha256:img-one"
+
+def test_failed_version_does_not_block_a_smaller_one(world):
+    w = world; w.release("me/x:1.0.0", "a"); w.release("me/x:1.0.1", "b"); w.release("me/x:1.1.0", "bad"); w.s["broken"] = ["sha256:img-bad"]
+    d = w.project("p", "services:\n  x:\n    image: me/x:1.0.0\n", {"x": ("me/x:1.0.0", w.image("me/x:1.0.0", "a"))}); w.add(d)
+    assert job(w, "check", packages=False, auto=True)["status"] == "failed"
+    assert job(w, "check", packages=False, auto=True)["status"] == "done" and "1.0.1" in (d / "compose.yaml").read_text()
+    n = len([c for c in w.load()["calls"] if "up" in c]); job(w, "check", packages=False, auto=True)
+    assert len([c for c in w.load()["calls"] if "up" in c]) == n and w.img("x")["failed_digest"] == "sha256:bad"  # 1.1.0 is still not retried
+
+def test_critical_check_reports_when_installing_is_off(world, monkeypatch):
+    w = world; e = w.e; e.db.set("auto_critical", False); got = []
+    monkeypatch.setattr(system, "install_critical", lambda n, log: got.append(n)); monkeypatch.setattr(system, "ARCH", False)
+    e.check_system = lambda log, quick=False: {"packages": [{"name": "openssl", "new": "2", "critical": [{"id": "CVE-9"}]}]}; e.read_system = lambda: None
+    job(w, "critical", auto=True); assert not got and "automatic installation is off" in w.sent[-1]
+    e.db.set("critical_last_sched", time.time() - 86400); e.tick(); assert e.db.one("SELECT 1 FROM jobs WHERE kind='critical' AND trigger='schedule'")

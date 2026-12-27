@@ -141,6 +141,7 @@ class RestartBody(Body):
 class FullBody(Body):
     reboot: bool = True
     removals: list[str] = []
+    unused: list[str] = []
 
 
 def create_app(data: Path, background: bool = True, team: str = "", aud: str = "", keys=None) -> FastAPI:
@@ -227,7 +228,7 @@ def create_app(data: Path, background: bool = True, team: str = "", aud: str = "
                 "held": db.get("held_restart"), "needrestart": system.ARCH or system.has_needrestart(), "old_images": db.get("old_image_space"),
                 "next": {"containers": next_run(settings["check_cron"], now),
                          "system": next_run(settings["system_cron"] or settings["check_cron"], now),
-                         "critical": next_run(settings["critical_cron"], now) if settings["auto_critical"] else None,
+                         "critical": next_run(settings["critical_cron"], now),
                          "full": next_run(settings["full_cron"], now) if settings["auto_full"] else None}}
 
     @app.get("/api/activity")

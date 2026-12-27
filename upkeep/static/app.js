@@ -78,7 +78,7 @@ function vSystem() {
     <div class="muted">${esc(h.os)}, kernel ${esc(h.kernel)}. Checked ${when(y.checked)}, next check ${when(S.next.system)}${S.next.full ? `, full upgrade ${when(S.next.full)}` : ""}</div></div>
     <div class="row"><button data-act="check">Check now</button>${h.arch ? "" : `<button data-act="easy" ${easy ? "" : "disabled"}>Install ${easy || ""} easy</button>`}<button class="primary" data-act="full">Full upgrade and restart</button></div></div>
   ${warnBox(y.warnings)}${newsBox(y.news)}${y.problem ? `<div class="banner bad">pacman cannot plan the upgrade: ${esc(y.problem)}</div>` : ""}
-  <div class="card pad"><h2>Critical security fixes</h2><p class="muted">${h.arch ? `Arch has no way to install a single fix, so you get a message and use the full upgrade. Its list of known flaws is incomplete: upgrade regularly, also when nothing is marked critical. Last check ${when(cs?.checked)}.` : S.settings.auto_critical ? `Installed automatically. Next check ${when(S.next.critical)}, last check ${when(cs?.checked)}.` : "Automatic installation is off."}
+  <div class="card pad"><h2>Critical security fixes</h2><p class="muted">${h.arch ? `Arch has no way to install a single fix, so you get a message and use the full upgrade. Its list of known flaws is incomplete: upgrade regularly, also when nothing is marked critical. Last check ${when(cs?.checked)}.` : S.settings.auto_critical ? `Installed automatically. Next check ${when(S.next.critical)}, last check ${when(cs?.checked)}.` : `Automatic installation is off, so you only get a message. Next check ${when(S.next.critical)}, last check ${when(cs?.checked)}.`}
     ${crit ? `<b class="err">${plural(crit, "waiting package")} ${crit === 1 ? "fixes" : "fix"} a critical flaw.</b>` : ""}</p>${(cs?.errors || []).map(e => `<div class="err">${esc(e)}</div>`).join("")}<button data-act="critical">Check critical fixes now</button></div>
   ${pk.length ? `<div class="card scroll"><table><thead><tr><th>Package</th><th>Change</th><th>When it installs</th></tr></thead><tbody>${pk.map(p => `<tr><td><b>${esc(p.name)}</b>${p.critical?.length ? `<div class="small"><span class="tag bad">Critical</span> ${cves(p.critical)}</div>` : p.security ? `<div class="small muted">Security update</div>` : ""}</td>
     <td class="mono">${esc(p.old || "new")} → ${esc(p.new)}</td><td>${p.reason ? esc(p.reason) : `<span class="good">Easy${S.settings.auto_easy ? ", automatic" : ""}</span>`}</td></tr>`).join("")}</tbody></table></div>` : ""}
@@ -128,7 +128,7 @@ function go(change) {
   return load();
 }
 
-const field = (k, label, hint, v = S.settings[k], type = "text") => `<label class="f"><span>${label}</span><input name="${k}" type="${type}" value="${esc(v)}" ${type === "number" ? "min=0 step=any" : ""} autocomplete="off">${hint ? `<small>${hint}</small>` : ""}</label>`;
+const field = (k, label, hint, v = S.settings[k], type = "text") => `<label class="f"><span>${label}</span><input name="${k}" type="${type}" value="${esc(v)}" ${type === "number" ? "min=0 step=any required" : ""} autocomplete="off">${hint ? `<small>${hint}</small>` : ""}</label>`;
 const box = (k, label, hint) => `<label class="c"><input type="checkbox" name="${k}" ${S.settings[k] ? "checked" : ""}><span>${label}<small>${hint}</small></span></label>`;
 function vSettings() {
   const s = S.settings;
@@ -256,7 +256,7 @@ async function fullDialog() {
    <p class="muted">If Docker itself is upgraded, running containers may restart. More packages may appear once the package lists are refreshed, but it stops if any new removal turns up.</p>
    <label class="c"><input type="checkbox" name="reboot" checked><span>Restart the server at the end<small>Make sure you can reach it another way if it does not come back.</small></span></label>
    ${foot("Start full upgrade")}`,
-   f => start("full", {reboot: !!f.get("reboot"), removals: p.removals}));
+   f => start("full", {reboot: !!f.get("reboot"), removals: p.removals, unused: p.unused}));
 }
 async function addDialog() {
   open(`<h2>Add folder or file</h2><label class="f"><span>Path on this server</span><input name="path" class="mono" required placeholder="/home/you/apps" autofocus><small>A folder is scanned for compose files. New projects are only checked at first, not updated.</small></label>

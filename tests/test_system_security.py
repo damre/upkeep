@@ -77,3 +77,35 @@ def test_real_restart_checks():
 def test_debian_point_release_kernel(feeds):
     feeds.kev = False; g = lambda eco, exp: feeds.s.package_findings("linux-image-amd64", "old", "new", eco, exp, False)
     assert g("Debian:13", True) and not g("Debian:13", False) and not g("Ubuntu:24.04:LTS", True)
+
+@pytest.mark.parametrize("v,r,want", [("1.2.3", "1.2.3", True), ("1.2.4", "1.2.3", False), ("1.2.3", "*", True), ("1.2.3", "All versions", True),
+    ("2.0.0", "!= 2.0.0", False), ("2.0.0", "== 2.0.0", True), ("1.2.3", ">= 1.0.0, < 1.3.0", True), ("1.2.3", "", False)])
+def test_ranges_without_bounds(v, r, want): assert sec.affected(v, r) is want
+
+def test_full_keeps_packages_that_became_unused(monkeypatch):
+    ran = []; monkeypatch.setattr(system, "stream", lambda cmd, *a, **k: ran.append(cmd[len(system.APT):]))
+    monkeypatch.setattr(system, "simulate", lambda *a: ([], [] if a[0] == "dist-upgrade" else ["seen"] if a[0] == "purge" else ["seen", "fresh"]))
+    system.full_upgrade([], False, print, ["seen"]); assert ran == [["dist-upgrade"], ["purge", "seen"], ["clean"]]
+    ran.clear(); system.full_upgrade([], False, print, ["seen", "fresh"]); assert ["autoremove", "--purge"] in ran
+    ran.clear(); system.full_upgrade([], False, print); assert ["autoremove", "--purge"] in ran  # scheduled: unused means unused
+
+def test_vanished_container_is_looked_up_again(monkeypatch):
+    from upkeep import docker
+    calls = []
+    def capture(cmd, **k):
+        calls.append(cmd[1])
+        if cmd[1] == "ps": return "a\nb\n" if calls.count("ps") == 1 else "a\n"
+        if "b" in cmd: raise system.CommandError("Error: No such object: b")
+        return '[{"Image": "sha256:1"}]'
+    monkeypatch.setattr(docker, "capture", capture); assert docker.used_images() == {"sha256:1"} and calls == ["ps", "inspect", "ps", "inspect"]
+
+def test_advisories_follow_pages():
+    urls = []
+    def gh(req):
+        urls.append(str(req.url))
+        if req.headers.get("if-none-match") == "e1": return httpx.Response(304)
+        if "after" in str(req.url): return httpx.Response(200, json=[{"ghsa_id": "old"}])
+        return httpx.Response(200, json=[{"ghsa_id": "new"}], headers={"etag": "e1", "link": '<https://api.github.com/repositories/1/security-advisories?after=x>; rel="next"'})
+    s = sec.Security(None, httpx.MockTransport(gh), ttl=0)
+    assert [a["ghsa_id"] for a in s.advisories("o/r")] == ["new", "old"] and len(urls) == 2
+    assert [a["ghsa_id"] for a in s.advisories("o/r")] == ["new", "old"] and len(urls) == 3  # unchanged: one cheap request

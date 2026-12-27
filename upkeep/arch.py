@@ -174,7 +174,7 @@ def install_critical(names: list[str], log):
     raise CommandError("Arch does not support upgrading single packages, so this needs the full upgrade")
 
 
-def full_upgrade(allowed_removals: list[str], snaps: bool, log):
+def full_upgrade(allowed_removals: list[str], snaps: bool, log, allowed_unused: list[str] | None = None):
     if installing():
         raise CommandError("Another pacman is running, or was interrupted and left /var/lib/pacman/db.lck behind")
     extra = sorted(set(plan()[1]) - set(allowed_removals))

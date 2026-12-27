@@ -228,6 +228,11 @@ class Engine:
     def check_image(self, img: dict, reg: Registry):
         st, ref_s = img["state"], img["ref"]
         targets: list[dict] = []
+        if pending := self.unapplied(ref_s, st.get("live_ref")):
+            # Its digest differs from the container's, which would look like a small rebuild of the same tag
+            img["targets"] = []
+            self.db.update("images", img["id"], targets="[]", error=pending, last_check=time.time())
+            return
         if ref_s and not st["built"] and img["policy"]["lock"] != "full":
             ref = parse_ref(ref_s)
             if ref.tag:
@@ -254,6 +259,17 @@ class Engine:
         img["targets"] = targets
         self.db.update("images", img["id"], targets=json.dumps(targets), error=None, last_check=time.time())
 
+    @staticmethod
+    def unapplied(ref: str | None, live: str | None) -> str | None:
+        """The compose file names another image than the container runs: someone edited it and has not applied it."""
+        if not ref or not live:
+            return None
+        a, b = parse_ref(ref), parse_ref(live)
+        if (a.host, a.repo, a.tag, a.digest) == (b.host, b.repo, b.tag, b.digest):
+            return None
+        return (f"The compose file says {ref}, but the container runs {live}. Upkeep does not apply your edits: "
+                "run docker compose up -d yourself, or undo the edit, then check again")
+
     def watch(self) -> list[str]:
         return self.db.get("critical_watch").split()
 
@@ -261,7 +277,7 @@ class Engine:
         """Is the running version seriously vulnerable, and which allowed update is the smallest fix?"""
         sec: dict = {"repo": None, "version": None, "findings": [], "fix": None}
         if img["ref"] and not img["state"].get("built"):
-            ref = parse_ref(img["ref"])
+            ref = parse_ref(img["state"].get("live_ref") or img["ref"])  # what runs, not what the file says
             sec["repo"] = image_repo(ref.repo, img["state"].get("source"), img["advisory_repo"])
             tag_v = parse_tag(ref.tag)
             # A full version in the tag is certain; labels can come from a base image
@@ -410,9 +426,10 @@ class Engine:
         if pkgs and system.ARCH:  # nothing can be installed by itself there
             waiting = [f"{p['name']} {p['new']}: {', '.join(f['id'] for f in p['critical'][:4])}. Needs the full upgrade" for p in pkgs]
             pkgs = []
-        paused = self.db.get("paused")
+        paused = "Upkeep is paused" if self.db.get("paused") else \
+            None if self.db.get("auto_critical") else "automatic installation is off"
         if paused:
-            waiting += [f"{p['name']} {p['new']}: {', '.join(f['id'] for f in p['critical'][:4])}. Not installed because Upkeep is paused" for p in pkgs]
+            waiting += [f"{p['name']} {p['new']}: {', '.join(f['id'] for f in p['critical'][:4])}. Not installed because {paused}" for p in pkgs]
             pkgs = []
         if pkgs:
             ids = sorted({f["id"] for p in pkgs for f in p["critical"]})
@@ -436,7 +453,7 @@ class Engine:
         blocked += waiting
         if paused:
             blocked += [f"{i['project']['name']}/{i['service']}: {', '.join(f['id'] for f in i['security']['findings'][:4])}. "
-                        "Not installed because Upkeep is paused" for i in self.images() if i["id"] in picks]
+                        f"Not installed because {paused}" for i in self.images() if i["id"] in picks]
             picks = {}
         if picks:
             done, failed, _ = self.upgrade(picks, log)
@@ -480,7 +497,7 @@ class Engine:
         except CommandError as e:
             errors.append(f"Containers: {e}")
         errors += [f"{w} is unavailable" for w in sorted(self.security.errors)]
-        news, bad = self.apply_critical(log, status) if self.db.get("auto_critical") else ([], [])
+        news, bad = self.apply_critical(log, status)  # only reports when installing is off or paused
         if any(p.get("critical") for p in (status or {}).get("packages", [])) and news:
             self.read_system()
         self.db.set("critical_status", {"checked": time.time(), "errors": errors})
@@ -617,6 +634,8 @@ class Engine:
                 raise CommandError(f"{s} is not running")
             if before[s].get("image") != i["ref"]:
                 raise CommandError(f"The image of {s} was edited since the last check. Check for updates again")
+            if pending := self.unapplied(i["ref"], cs[0]["Config"].get("Image")):
+                raise CommandError(pending)
             ref, t = parse_ref(i["ref"]), picks[i["id"]]
             old[s] = {"id": cs[0]["Image"], "ref": i["ref"], "healthy": all(docker.health(x) == "healthy" for x in cs)}
             want[s] = i["ref"] if t["tag"] == ref.tag and not ref.digest \
@@ -627,6 +646,7 @@ class Engine:
                   and svc.get("network_mode", "").removeprefix("service:") in want]
         saved = cf.backup([*c.files, *c.env_paths],
                           self.data / "backups" / f"{datetime.now():%Y%m%d-%H%M%S}-{p['name']}")
+        cf.prune_backups(self.data / "backups")
         started = False
         try:
             for s in order:
@@ -684,7 +704,8 @@ class Engine:
         for i in imgs:
             # Anything newer than what was installed is still on offer
             left = i["targets"][i["targets"].index(picks[i["id"]]) + 1:] if picks[i["id"]] in i["targets"] else []
-            self.db.update("images", i["id"], failed_digest=None, error=None, ref=want[i["service"]], targets=json.dumps(left))
+            failed = i["failed_digest"] if any(t["digest"] == i["failed_digest"] for t in left) else None
+            self.db.update("images", i["id"], failed_digest=failed, error=None, ref=want[i["service"]], targets=json.dumps(left))
 
     @staticmethod
     def _ordered(services: dict, names: list[str]) -> list[str]:
@@ -710,8 +731,9 @@ class Engine:
             if i["id"] not in ids or not i["state"].get("running") or not i["project"]["enabled"]:
                 continue
             pol = i["policy"]
-            t = pick(i["targets"], RULES[pol["rule"]], pol["lock"], time.time(), pol["min_age"])
-            if t and t["digest"] != i["failed_digest"]:  # never retry a version that failed
+            # Never retry a version that failed, but still install a smaller one
+            tried = [t for t in i["targets"] if t["digest"] != i["failed_digest"]]
+            if t := pick(tried, RULES[pol["rule"]], pol["lock"], time.time(), pol["min_age"]):
                 out[i["id"]] = t
         return out
 
@@ -830,7 +852,7 @@ class Engine:
         self.read_system()
         return "done", f"{len(names)} packages installed" if names else "No easy packages to install"
 
-    def job_full(self, log, jid, reboot=True, removals=(), auto=False):
+    def job_full(self, log, jid, reboot=True, removals=(), unused=(), auto=False):
         """Packages only. Containers have their own page, rules and buttons.
 
         auto: on a schedule. Nothing may be removed that is still in use, and it restarts only if needed.
@@ -847,7 +869,7 @@ class Engine:
         system.refresh(log)
         self.ensure_active()
         with self.package_changes():
-            system.full_upgrade(list(removals), self.db.get("snap_refresh"), log)
+            system.full_upgrade(list(removals), self.db.get("snap_refresh"), log, None if auto else list(unused))
         self.read_system()
         summary = "Packages upgraded"
         if auto:
@@ -971,7 +993,7 @@ class Engine:
         if self.tick_full(now):
             return
         last = self.db.get("critical_last_sched")
-        if last is None or not self.db.get("auto_critical"):
+        if last is None:
             self.db.set("critical_last_sched", now)
         elif next_run(self.db.get("critical_cron"), last) <= now:
             self.db.set("critical_last_sched", now)

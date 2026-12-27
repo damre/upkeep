@@ -39,3 +39,14 @@ def test_scan(tmp_path):
     for p in ("a", "a/b", ".hid", "node_modules", "a/b/c/d"): (tmp_path / p).mkdir(parents=True, exist_ok=True); (tmp_path / p / "compose.yml").touch()
     (tmp_path / "a/compose.override.yml").touch()
     assert [len(x) for x in cf.scan(tmp_path, 2)] == [2, 1]
+
+@pytest.mark.parametrize("old,new", [("myreg:5000/app:5", "myreg:5000/app:6"), ("me/node18:18", "me/node18:19"), ("me/v1api:v1", "me/v1api:v2"),
+                                     ("me/a5:5@sha256:" + "5" * 64, "me/a5:6@sha256:" + "6" * 64)])
+def test_only_the_tag_changes(tmp_path, old, new):
+    f = tmp_path / "compose.yaml"; f.write_text(f"services:\n  a:\n    image: {old}\n")
+    cf.set_image([str(f)], [], "a", new); assert f.read_text() == f"services:\n  a:\n    image: {new}\n"
+
+def test_old_backups_are_deleted(tmp_path):
+    import os, time
+    for n, age in (("old", 100), ("new", 1)): (tmp_path / n).mkdir(); os.utime(tmp_path / n, (time.time() - age * 86400,) * 2)
+    cf.prune_backups(tmp_path); assert [p.name for p in tmp_path.iterdir()] == ["new"]; cf.prune_backups(tmp_path / "missing")

@@ -20,12 +20,24 @@ class Live:
     services: dict[str, list[dict]] = field(default_factory=lambda: defaultdict(list))
 
 
+def all_containers(*filters: str) -> list[dict]:
+    """Every container, running or stopped. One that is removed between the two commands, such as a
+    `docker run --rm` from cron, makes the second fail, so look again."""
+    for attempt in range(3):
+        ids = capture(["docker", "ps", "-aq", "--no-trunc", *filters]).split()
+        if not ids:
+            return []
+        try:
+            return json.loads(capture(["docker", "inspect", *ids]))
+        except CommandError as e:
+            if attempt == 2 or "no such" not in str(e).lower():
+                raise
+    return []
+
+
 def live_projects() -> dict[str, Live]:
-    ids = capture(["docker", "ps", "-aq", "--no-trunc", "--filter", f"label={L}project"]).split()
-    if not ids:
-        return {}
     by_project = defaultdict(list)
-    for c in json.loads(capture(["docker", "inspect", *ids])):
+    for c in all_containers("--filter", f"label={L}project"):
         labels = c["Config"].get("Labels") or {}
         if labels.get(L + "oneoff", "False").lower() != "true":
             by_project[labels[L + "project"]].append((c.get("Created", ""), labels, c))
@@ -142,8 +154,7 @@ def wait_healthy(compose: Compose, service: str, timeout: int, need_health: bool
 
 def used_images() -> set[str]:
     """Images any container needs, running or stopped, inside or outside compose."""
-    ids = capture(["docker", "ps", "-aq", "--no-trunc"]).split()
-    return {c["Image"] for c in json.loads(capture(["docker", "inspect", *ids]))} if ids else set()
+    return {c["Image"] for c in all_containers()}
 
 
 def inspect_image(name: str) -> dict | None:
