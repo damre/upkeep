@@ -118,7 +118,6 @@ class RestartBody(Body):
 
 
 class FullBody(Body):
-    major: bool = False
     reboot: bool = True
     removals: list[str] = []
 

@@ -103,18 +103,14 @@ def test_critical_packages(world, monkeypatch):
     monkeypatch.setattr(system, "install_critical", boom); job(w, "critical", auto=True); job(w, "critical", auto=True); assert len(got) == 2
     w.e.db.set("auto_critical", False); w.e.db.set("critical_failed", []); job(w, "critical"); assert len(got) == 2
 
-def test_full_upgrade_and_reboot_record(world, monkeypatch):
-    w = world; setup(w); w.release("me/app:1.0.1", "a1"); steps = []
-    for n in ("refresh", "full_upgrade", "reboot"): monkeypatch.setattr(system, n, lambda *a, n=n: steps.append((n, "1.0.1" in (w.tmp / "proj/compose.yaml").read_text())))
-    w.e.read_system = lambda: None; j = job(w, "full")
-    assert steps == [("refresh", True), ("full_upgrade", True), ("reboot", True)] and j["status"] == "rebooting"
+def test_full_upgrade_leaves_containers_alone(world, monkeypatch):
+    w = world; setup(w); w.release("me/app:1.0.1", "a1"); job(w, "check", packages=False); assert w.img("app")["targets"]; steps, before = [], w.load()
+    for n in ("refresh", "full_upgrade", "reboot"): monkeypatch.setattr(system, n, lambda *a, n=n: steps.append(n))
+    w.e.read_system = lambda: None; assert job(w, "full", reboot=False)["status"] == "done"; j = job(w, "full")
+    assert steps == ["refresh", "full_upgrade"] * 2 + ["reboot"] and j["status"] == "rebooting" and (w.tmp / "proj/compose.yaml").read_text() == APP
+    now = w.load(); new = now.pop("calls")[len(before.pop("calls")):]; assert now == before and not [c for c in new if {"pull", "up", "rm", "prune"} & set(c)]
     monkeypatch.setattr(system, "boot_id", lambda: "new"); w.e.after_start(1, .1)
     assert "all containers are running" in w.e.db.one("SELECT * FROM jobs WHERE id=?", j["id"])["summary"]
-
-def test_full_stops_if_rollback_fails(world, monkeypatch):
-    w = world; setup(w); w.release("me/app:1.0.1", "bad"); w.s["broken"] = ["sha256:img-bad", "sha256:img-a0"]; w.save()
-    monkeypatch.setattr(system, "refresh", lambda *a: pytest.fail("must not reach packages"))
-    j = job(w, "full"); assert j["status"] == "failed" and "Stopped before" in j["summary"]
 
 def test_schedule_inheritance(world):
     w = world; setup(w); job(w, "check", packages=False); db = w.e.db; now = time.time(); db.set("auto_critical", False)

@@ -245,16 +245,16 @@ async function restartDialog() {
     () => start("restart", {force: n > 0}));
 }
 async function fullDialog() {
-  const p = await api("full/preview"), r = ready(), m = images().filter(i => i.running && i.major);
-  open(`<h2>Full upgrade and restart</h2><p>${esc(S.host.hostname)} will update ${plural(r.length, "container")}, upgrade all packages, clean up, then restart. Everything it hosts is offline during the restart.</p>
+  const p = await api("full/preview");
+  open(`<h2>Full upgrade and restart</h2><p>${esc(S.host.hostname)} will upgrade all packages, remove unused ones, then restart. Everything it hosts is offline during the restart. Containers are not updated: use the Containers page for that.</p>
    ${inTheWay(p)}${p.blockers.length ? `<p class="muted">If that is still running at the end, the restart is held until you decide.</p>` : ""}
    ${warnBox(p.warnings)}${newsBox(p.news)}
    ${p.removals.length ? `<div class="banner bad">The upgrade removes: ${p.removals.map(esc).join(", ")}</div>` : ""}
    ${p.unused.length ? `<p class="muted">Cleanup removes ${plural(p.unused.length, "unused package")}: <span class="mono">${p.unused.map(esc).join(", ")}</span></p>` : ""}
-   <p class="muted">It stops before touching packages if a container cannot be brought back. More packages may appear once the package lists are refreshed, but it stops if any new removal turns up.</p>
+   <p class="muted">If Docker itself is upgraded, running containers may restart. More packages may appear once the package lists are refreshed, but it stops if any new removal turns up.</p>
    <label class="c"><input type="checkbox" name="reboot" checked><span>Restart the server at the end<small>Make sure you can reach it another way if it does not come back.</small></span></label>
-   ${m.length ? `<label class="c"><input type="checkbox" name="major"><span>Also install major container versions<small>${m.map(i => `${esc(i.service)} ${esc(i.major.tag)}`).join(", ")}</small></span></label>` : ""}${foot("Start full upgrade")}`,
-   f => start("full", {major: !!f.get("major"), reboot: !!f.get("reboot"), removals: p.removals}));
+   ${foot("Start full upgrade")}`,
+   f => start("full", {reboot: !!f.get("reboot"), removals: p.removals}));
 }
 async function addDialog() {
   open(`<h2>Add folder or file</h2><label class="f"><span>Path on this server</span><input name="path" class="mono" required placeholder="/home/you/apps" autofocus><small>A folder is scanned for compose files. New projects are only checked at first, not updated.</small></label>

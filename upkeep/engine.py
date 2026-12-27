@@ -828,28 +828,22 @@ class Engine:
         self.read_system()
         return "done", f"{len(names)} packages installed" if names else "No easy packages to install"
 
-    def job_full(self, log, jid, major=False, reboot=True, removals=()):
+    def job_full(self, log, jid, reboot=True, removals=()):
+        """Packages only. Containers have their own page, rules and buttons."""
         self.db.set("held_restart", None)
         if low := self.low_disk():
             raise CommandError(low)
-        log("Step 1 of 3: containers")
-        self.check(log)
-        picks = self.picks_manual(None, major)
-        done, failed, intact = self.upgrade(picks, log) if picks else ([], [], True)
-        self.sync(log)
-        if not intact:
-            raise CommandError("Stopped before the system upgrade because a container is still broken: " + "; ".join(failed))
-        log("Step 2 of 3: system packages")
+        log("Upgrading system packages")
         system.refresh(log)
         self.ensure_active()
         with self.package_changes():
             system.full_upgrade(list(removals), self.db.get("snap_refresh"), log)
         self.read_system()
-        summary = f"{len(done)} containers updated, packages upgraded" + (f"; {len(failed)} rolled back" if failed else "")
+        summary = "Packages upgraded"
         if not reboot:
             self.notify(f"Full upgrade finished. {summary}")
             return "done", summary
-        log("Step 3 of 3: restarting the server")
+        log("Restarting the server")
         return self._restart(log, jid, summary)
 
     def await_reboot(self, jid: int, wait: float = 900):

@@ -5,7 +5,7 @@ A small dashboard that keeps a Debian, Ubuntu or Arch server and its Docker Comp
 - **Containers:** finds running Compose services, checks their registries and updates them within the rules you set. It edits the version in the compose file (or `.env`) when needed and leaves the rest of the file alone.
 - **System packages:** installs "easy" upgrades automatically: no reboot, no restart of a running service. The rest waits for a button. [Arch](#arch) works differently.
 - **Critical security fixes:** a light check every 3 hours that can install them right away, whatever the other rules say.
-- **Full upgrade and restart:** containers, then packages, then cleanup, then a reboot. After the reboot it checks that every container came back.
+- **Full upgrade and restart:** upgrades all packages, removes unused ones and reboots. It does not update containers, which have their own page. After the reboot it checks that every container came back.
 - **Rollback:** an update that does not start, or fails its health check, is undone.
 - **Telegram and ntfy messages** for updates, failures and anything that needs you.
 - **History** of every change, with old and new versions.
@@ -87,7 +87,7 @@ The replaced image is deleted as soon as the new version works, unless a contain
 
 A package is "easy" when installing it needs no reboot, restarts no running service, and brings in nothing that does. You can list packages that should never count as easy. The dashboard shows why each of the others is waiting.
 
-A full upgrade runs `apt-get dist-upgrade`, removes unused packages, clears the package cache and refreshes snaps if there are any. It shows first what would be removed, and stops if that list grows. It also stops before touching packages if a container could not be brought back.
+A full upgrade runs `apt-get dist-upgrade`, removes unused packages, clears the package cache and refreshes snaps if there are any. It shows first what would be removed, and stops if that list grows. Containers are not updated, but upgrading Docker itself may restart them.
 
 ## Restarting
 
