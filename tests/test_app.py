@@ -59,3 +59,19 @@ def test_cleanup_filter(c):
     e, db = c.app.state.engine, c.app.state.db; ids = [e.enqueue(k, k) for k in ("check", "upgrade", "cleanup")]
     e.changed("container", "a/b", "1", "2", job=ids[0]); e.changed("image", "x:1", "abc", None, "deleted", job=ids[1])
     assert {j["id"] for j in c.get("/api/activity?only=cleanups").json()["jobs"]} == set(ids[1:])
+
+def test_ntfy(c, monkeypatch):
+    import httpx, json as J
+    from upkeep import ntfy
+    got, reply = [], [httpx.Response(200, json={"event": "message"})]
+    monkeypatch.setattr(ntfy.httpx, "post", lambda url, **k: got.append((url, k)) or reply[0])
+    e, put, test = c.app.state.engine, lambda **k: c.put("/api/settings", json=k).status_code, lambda: c.post("/api/ntfy/test")
+    e.notify("x"); assert not got and test().status_code == 422  # off, and no topic yet
+    for bad in ({"ntfy_server": "ftp://x"}, {"ntfy_server": "https://u:p@x"}, {"ntfy_topic": "a/b"}, {"ntfy_token": "a b"}): assert put(**bad) == 422
+    assert put(ntfy_topic="my_topic", ntfy_token="tk_secret", ntfy_enabled=True) == 200 and test().status_code == 200
+    e.notify("é" * 5000); url, k = got[-1]
+    assert url == "https://ntfy.sh" and k["json"]["topic"] == "my_topic" and k["headers"] == {"Authorization": "Bearer tk_secret"} and len(k["json"]["message"].encode()) <= 3900
+    assert "tk_secret" not in c.get("/api/state").text + c.get("/api/activity").text
+    put(ntfy_token=""); test(); assert got[-1][1]["headers"] == {}
+    for r, word in ((httpx.Response(403, json={"error": "forbidden"}), "forbidden"), (httpx.Response(301), "redirects"), (httpx.Response(200, text="<html>"), "not like"), (httpx.Response(502, json=[]), "502")):
+        reply[0] = r; x = test(); assert x.status_code == 422 and word in x.text

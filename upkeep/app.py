@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from . import composefile as cf, system, telegram
+from . import composefile as cf, ntfy, system, telegram
 from .access import AccessGuard
 from .db import DB, DEFAULTS
 from .engine import Busy, Engine, next_run
@@ -89,6 +89,10 @@ class Settings(Body):
     telegram_enabled: bool | None = None
     telegram_token: str | None = Field(None, pattern=r"^(\d+:[\w-]+)?$")
     telegram_chat: str | None = Field(None, pattern=r"^(-?\d+|@\w+)?$")
+    ntfy_enabled: bool | None = None
+    ntfy_server: str | None = Field(None, max_length=300, pattern=r"^(https?://[\w.-]+(:\d+)?/?)?$")
+    ntfy_topic: str | None = Field(None, pattern=r"^[\w-]{0,64}$")
+    ntfy_token: str | None = Field(None, max_length=200, pattern=r"^[\w-]*$")
 
     @field_validator("check_cron", "system_cron", "critical_cron")
     @classmethod
@@ -168,7 +172,8 @@ def create_app(data: Path, background: bool = True, team: str = "", aud: str = "
     def state():
         now = time.time()
         settings = db.settings()
-        settings["telegram_token"] = "saved" if settings["telegram_token"] else ""
+        for k in ("telegram_token", "ntfy_token"):
+            settings[k] = "saved" if settings[k] else ""
         projects = {}
         for p in db.all("SELECT * FROM projects WHERE enabled=1 ORDER BY name"):
             p["files"], p["images"] = json.loads(p["files"]), []
@@ -357,6 +362,13 @@ def create_app(data: Path, background: bool = True, team: str = "", aud: str = "
     @app.post("/api/telegram/test")
     def test_telegram():
         err = telegram.send(db, "Upkeep test message. Notifications work.", force=True)
+        if err:
+            raise HTTPException(422, err)
+        return {}
+
+    @app.post("/api/ntfy/test")
+    def test_ntfy():
+        err = ntfy.send(db, "Test message. Notifications work.", force=True)
         if err:
             raise HTTPException(422, err)
         return {}

@@ -121,6 +121,10 @@ function vSettings() {
   <div class="card pad"><h2>Restart</h2><br>${field("restart_blockers", "Never interrupt these services", "The restart is held while one of them runs, or while packages are being installed. Separate names with spaces.")}</div>
   <div class="card pad"><h2>Telegram</h2><br>${box("telegram_enabled", "Send notifications", "Updates that need you, results, failures and required restarts.")}
     <div class="two"><label class="f"><span>Bot token</span><input name="telegram_token" type="password" autocomplete="new-password" placeholder="${s.telegram_token ? "Saved. Type to replace" : "From @BotFather"}"></label>${field("telegram_chat", "Chat ID", "")}</div><button type="button" data-act="tg">Send a test message</button> <span class="small muted">Save first.</span></div>
+  <div class="card pad"><h2>ntfy</h2><br>${box("ntfy_enabled", "Send notifications", "The same messages as Telegram. You can use either or both.")}
+    <div class="two">${field("ntfy_server", "Server", "ntfy.sh, or the address of your own server.")}${field("ntfy_topic", "Topic", "On ntfy.sh, anyone who knows the topic can read your messages, so pick a long random name.")}</div>
+    <label class="f"><span>Access token (optional)</span><input name="ntfy_token" type="password" autocomplete="new-password" placeholder="${s.ntfy_token ? "Saved. Type to replace" : "Only for topics that need a login"}"></label>
+    <button type="button" data-act="ntfy">Send a test message</button> ${s.ntfy_token ? `<button type="button" data-act="ntfyforget">Remove token</button> ` : ""}<span class="small muted">Save first.</span></div>
   <button class="primary">Save settings</button></form>`;
 }
 const VIEWS = {containers: vContainers, system: vSystem, activity: vActivity, settings: vSettings};
@@ -140,7 +144,7 @@ function render(force) {
   bar.hidden = !run;
   if (run) bar.innerHTML = `<span class="spin"></span><span>${esc(run.title)}</span><button data-act="log" data-id="${run.id}">View log</button>`;
   // Never redraw a form while someone is typing in it
-  if (!force && tab === "settings") return;
+  if (!force && tab === "settings" && drawn) return;
   const html = VIEWS[tab]();
   if (force || html !== drawn) { $("#view").innerHTML = drawn = html; }
 }
@@ -248,6 +252,8 @@ const ACT = {
   ignore: async id => { await api(`projects/${id}/ignore`, "POST", {}); toast("Ignored. You can bring it back in Settings"); load(true); },
   monitor: id => start(`projects/${id}/monitor`),
   delsrc: id => { const s = S.sources.find(x => x.id === id); open(`<h2>Remove ${esc(s.path)}</h2><p>Upkeep stops monitoring it and forgets its rules. Your files and containers are not touched.</p>${foot("Remove")}`, async () => { await api(`sources/${id}`, "DELETE"); dlg.close(); load(true); }); },
+  ntfy: async () => { await api("ntfy/test", "POST", {}); toast("Test message sent"); },
+  ntfyforget: async () => { await api("settings", "PUT", {ntfy_token: ""}); toast("Token removed"); await load(true); },
   tg: async () => { await api("telegram/test", "POST", {}); toast("Test message sent"); },
 };
 document.addEventListener("click", async e => {
@@ -259,7 +265,7 @@ document.addEventListener("submit", async e => {
   if (e.target.id !== "settings") return;
   e.preventDefault();
   const b = {};
-  for (const el of e.target.elements) if (el.name && !(el.name === "telegram_token" && !el.value)) b[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value.trim();
+  for (const el of e.target.elements) if (el.name && !(["telegram_token", "ntfy_token"].includes(el.name) && !el.value)) b[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value.trim();
   try { await api("settings", "PUT", b); toast("Settings saved"); load(true); } catch (x) { toast(x.message); }
 });
 loop();

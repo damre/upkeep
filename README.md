@@ -7,7 +7,7 @@ A small dashboard that keeps a Debian or Ubuntu server and its Docker Compose pr
 - **Critical security fixes:** a light check every 3 hours that can install them right away, whatever the other rules say.
 - **Full upgrade and restart:** containers, then packages, then cleanup, then a reboot. After the reboot it checks that every container came back.
 - **Rollback:** an update that does not start, or fails its health check, is undone.
-- **Telegram messages** for updates, failures and anything that needs you.
+- **Telegram and ntfy messages** for updates, failures and anything that needs you.
 - **History** of every change, with old and new versions.
 
 Python, FastAPI and SQLite. No build step and no JavaScript dependencies.
@@ -100,11 +100,16 @@ These installs ignore rules, waiting times and the automatic-update switches. Th
 
 Limits: container detection relies on advisories the project publishes on GitHub, and on the image saying which version it is. Flaws in an image's base system are not checked. The Rules window of each image shows what is being compared.
 
-**What leaves the server:** package names and versions go to OSV.dev, project names to GitHub's API, and image names to their registries. The CISA list is a plain download. If you turn on Telegram, its messages contain the server's name and what was updated.
+**What leaves the server:** package names and versions go to OSV.dev, project names to GitHub's API, and image names to their registries. The CISA list is a plain download. If you turn on Telegram or ntfy, the messages contain the server's name and what was updated.
 
-## Telegram
+## Notifications
 
-Create a bot with [@BotFather](https://t.me/BotFather), send it a message, then enter its token and your chat ID in Settings. You get a message when:
+Use either or both, and set them up in Settings:
+
+- **Telegram:** create a bot with [@BotFather](https://t.me/BotFather), send it a message, then enter its token and your chat ID.
+- **ntfy:** enter a topic, and subscribe to it in the [ntfy](https://ntfy.sh) app. It uses ntfy.sh unless you enter your own server. On ntfy.sh anyone who knows the topic can read the messages, so pick a long random name or protect it with an access token.
+
+You get a message when:
 
 - an update is waiting for you, once per version
 - containers, easy packages or critical fixes were installed automatically

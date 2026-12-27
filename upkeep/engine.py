@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from croniter import croniter
-from . import composefile as cf, docker, system, telegram
+from . import composefile as cf, docker, ntfy, system, telegram
 from .db import DB
 from .registry import Registry, RegistryError
 from .run import CommandError
@@ -70,7 +70,7 @@ class Engine:
         diff = {k: (before.get(k), v) for k, v in after.items() if before.get(k) != v}
         if not diff:
             return
-        show = lambda k, v: ("set" if v else "empty") if k == "telegram_token" else "not set" if v is None else \
+        show = lambda k, v: ("set" if v else "empty") if k in ("telegram_token", "ntfy_token") else "not set" if v is None else \
             {True: "on", False: "off"}.get(v, str(v)) if isinstance(v, bool) else str(v)
         now, lines = time.time(), [f"{k}: {show(k, a)} -> {show(k, b)}" for k, (a, b) in diff.items()]
         jid = self.db.run("INSERT INTO jobs(kind,title,trigger,params,status,summary,created,started,finished) "
@@ -699,9 +699,11 @@ class Engine:
         return jid
 
     def notify(self, text: str):
-        err = telegram.send(self.db, f"[{socket.gethostname()}] {text}")
-        if err:
-            logger.warning("Telegram: %s", err)
+        host = socket.gethostname()
+        for name, err in (("Telegram", telegram.send(self.db, f"[{host}] {text}")),
+                          ("ntfy", ntfy.send(self.db, text, f"Upkeep on {host}"))):
+            if err:
+                logger.warning("%s: %s", name, err)
 
     def run_job(self, jid: int):
         job = self.db.one("SELECT * FROM jobs WHERE id=?", jid)
