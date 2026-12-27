@@ -1,0 +1,87 @@
+# Upkeep
+
+A small dashboard that keeps a Debian or Ubuntu server and its Docker Compose projects up to date.
+
+- **Containers:** finds running Compose services, checks their registries and updates them within the rules you set. It edits the version in the compose file (or `.env`) when needed and leaves the rest of the file alone.
+- **System packages:** installs "easy" upgrades automatically: no reboot, no restart of a running service. The rest waits for a button.
+- **Critical security fixes:** a light check every 3 hours that can install them right away, whatever the other rules say.
+- **Full upgrade and restart:** containers, then packages, then cleanup, then a reboot. After the reboot it checks that every container came back.
+
+Python, FastAPI and SQLite. No build step and no JavaScript dependencies.
+
+## Install
+
+Needs Debian 12+ or Ubuntu 24.04+, and Docker with the compose plugin. The installer adds `needrestart` if it is missing, so that services restart after a library fix.
+
+```bash
+git clone git@github.com:damre/upkeep.git && cd upkeep
+sudo ./install.sh
+```
+
+Run the same two steps (`git pull`, then `sudo ./install.sh`) to update Upkeep. The service runs from `/opt/upkeep`, not from the clone: it runs as root, so its code must not be writable by a normal user. Settings and history are in `/var/lib/upkeep`.
+
+It listens on `127.0.0.1:8787` only. To open it before setting up a tunnel: `ssh -L 8787:127.0.0.1:8787 your-server`, then http://localhost:8787.
+
+## Access
+
+Upkeep has no login and can act as root. It therefore **refuses every tunnelled request until Cloudflare Access is configured**, and then checks the signed Access token on each request.
+
+1. In Cloudflare Zero Trust, create a self-hosted Access application for the hostname and allow only yourself. Do this first.
+2. Copy its Application Audience (AUD) tag. Put it and your team name in `/etc/upkeep/upkeep.env`, then `sudo systemctl restart upkeep`.
+3. Add the hostname to your tunnel, pointing at `http://localhost:8787`.
+
+Until step 2 is done, any program running on the server itself can reach the dashboard. Afterwards those need a token too.
+
+## Rules
+
+Each setting can be global, or set per folder, project or image. The most specific one wins.
+
+| Rule | Installs automatically |
+|---|---|
+| Notify only | Nothing |
+| Rebuilds | The same version, rebuilt |
+| Patch | 1.2.3 → 1.2.4 |
+| Minor and patch (default) | 1.2.3 → 1.3.0 |
+| Everything except major | As above, plus new builds whose version is unknown |
+| Always | Everything, including major versions |
+
+A **lock** is a hard limit that applies to the buttons too: stay on this major version, stay on this minor version, or never update. Databases start locked to their major version, and images pinned by digest start fully locked.
+
+Tags such as `latest` have no version, so Upkeep compares the version labels inside the images. If those do not help, it looks for the numbered tag that is the same image. If that fails too, it is a "new build", which only **Everything except major** and **Always** install by themselves. An unknown version could still turn out to be a major one.
+
+There are also a waiting time in days, a schedule in cron format, and a filter for tags. The first check of a new folder only looks; automatic updates start with the next scheduled check.
+
+If an updated container does not stay up, or fails a health check it passed before, Upkeep restores the compose file and the old image, and does not try that version again by itself. **A rollback cannot undo changes an app made to its database**, so keep backups. Copies of edited files are in `/var/lib/upkeep/backups`.
+
+The replaced image is deleted as soon as the new version works, unless a container still uses it or it carries another tag. Updates are skipped when free disk space drops below a limit (5 GB by default).
+
+## Restarting
+
+Only you can start a restart. It is held, and you get a message, while a listed service is running (such as a backup), packages are being installed, or a program has asked systemd to prevent it. **Restart anyway** overrides that. Open SSH sessions are shown as a warning and do not hold it. No other action can start during a full upgrade or restart.
+
+## What counts as critical
+
+The installed version is affected, the new one is not, and the flaw is one of:
+
+- rated critical (CVSS 9 or more, or by the distro or vendor)
+- on CISA's list of vulnerabilities known to be exploited
+- rated high (CVSS 7 or more) on a system in your **exposed** list, such as nginx, SSH, OpenSSL or Docker. A kernel on that list counts whenever it comes from the distro's security archive or fixes one of its advisories.
+
+These installs ignore rules, waiting times and the automatic-update switches. They respect locks, never cross a major version, and **never restart the server**: a kernel fix is installed, and you are told that it is not active until you restart. Other services may restart, and a Docker Engine fix can restart containers.
+
+Limits: container detection relies on advisories the project publishes on GitHub, and on the image saying which version it is. Flaws in an image's base system are not checked. The Rules window of each image shows what is being compared.
+
+**What leaves the server:** package names and versions go to OSV.dev, project names to GitHub's API, and image names to their registries. The CISA list is a plain download.
+
+## Activity
+
+Every action is kept with its log. **Changes only** shows what was really modified: containers with old and new version, edited compose files, packages (compared before and after, so failed installs are covered too), deleted images, restarts, and changes to rules and settings. Checks are kept for 90 days, changes for two years. Changes made outside Upkeep, for example with `apt` in a terminal, are not recorded.
+
+## Development
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+.venv/bin/pytest -n auto
+```
+
+Tests use a simulated Docker daemon and registry, plus the real `docker compose config`.

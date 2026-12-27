@@ -1,0 +1,20 @@
+[Unit]
+Description=Upkeep: server and container updates
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+# Root is needed for apt, Docker and restarting the server
+ExecStart=/opt/upkeep/venv/bin/python -m upkeep.app
+WorkingDirectory=/opt/upkeep
+EnvironmentFile=-/etc/upkeep/upkeep.env
+Environment=UPKEEP_DATA=/var/lib/upkeep HOME=/root PYTHONUNBUFFERED=1
+StateDirectory=upkeep
+StateDirectoryMode=0700
+UMask=0077
+Nice=10
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

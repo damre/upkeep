@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""A stand-in Docker daemon backed by a JSON file. `compose config` uses the real docker CLI."""
+import json, os, subprocess, sys, uuid
+F = os.environ["FAKE_DOCKER"]; S = json.load(open(F)); a = sys.argv[1:]
+def save(): json.dump(S, open(F, "w"))
+S.setdefault("calls", []).append(a); save()
+def real(args): return subprocess.run([S["real"], *args], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "FAKE_DOCKER"})
+if a[0] == "ps": print("\n".join(c["Id"] for c in S["containers"] if "--filter" not in a or "com.docker.compose.project" in c["Config"]["Labels"])); sys.exit()
+if a[0] == "inspect": print(json.dumps([c for c in S["containers"] if c["Id"] in a[1:]])); sys.exit()
+if a[:2] == ["image", "inspect"]:
+    out = []
+    for n in a[2:]:
+        n = S["tags"].get(n, n); i = S["images"].get(n)
+        if not i: sys.exit("Error: No such image: " + n)
+        out.append({**i, "Id": n, "Size": 10, "RepoTags": [t for t, x in S["tags"].items() if x == n and "@" not in t]})
+    print(json.dumps(out)); sys.exit()
+if a[:2] == ["image", "rm"]:
+    n = S["tags"].pop(a[2], a[2])
+    if n not in S["tags"].values():
+        if any(c["Image"] == n for c in S["containers"]): sys.exit("conflict: image is being used")
+        S["images"].pop(n)
+    save(); sys.exit()
+if a[:2] == ["image", "ls"]: print("\n".join(i for i in S["images"] if i not in S["tags"].values() and i not in S["remote"].values())); sys.exit()
+if a[0] == "info": print("/"); sys.exit()
+if a[0] == "tag": S["tags"][a[2]] = a[1]; save(); sys.exit()
+if a[:2] == ["image", "prune"]: sys.exit()
+assert a[0] == "compose", a
+i, opts = 1, []
+while a[i].startswith("-"): opts += a[i:i + 2]; i += 2
+cmd, rest = a[i], a[i + 1:]
+if cmd == "config":
+    p = real(a); sys.stdout.write(p.stdout); sys.stderr.write(p.stderr); sys.exit(p.returncode)
+cfg = json.loads(real(["compose", *opts, "--profile", "*", "config", "--format", "json"]).stdout)
+svcs = [r for r in rest if r in cfg["services"]]
+if cmd == "ps": print("\n".join(c["Id"] for c in S["containers"] if c["Config"]["Labels"].get("com.docker.compose.service") in svcs and c["Config"]["Labels"].get("com.docker.compose.project") == cfg["name"]))
+if cmd == "pull":
+    for s in svcs:
+        ref = cfg["services"][s]["image"]
+        if ref not in S["remote"]: sys.exit(f"manifest unknown: {ref}")
+        S["tags"][ref] = S["remote"][ref]
+    save(); print("Pulled")
+if cmd == "up":
+    for s in svcs:
+        ref = cfg["services"][s]["image"]; img = S["tags"].get(ref)
+        if not img: sys.exit(f"No such image: {ref}")
+        for c in S["containers"]:
+            l = c["Config"]["Labels"]
+            if l.get("com.docker.compose.service") == s and l.get("com.docker.compose.project") == cfg["name"]:
+                bad = img in S["broken"]
+                c.update(Id=uuid.uuid4().hex, Image=img); c["Config"]["Image"] = ref
+                c["State"] = {"Running": True, "Health": {"Status": "unhealthy" if bad else "healthy"}} if c["State"].get("Health") else {"Running": not bad}
+    save()

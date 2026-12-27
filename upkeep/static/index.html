@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upkeep</title>
+<link rel="icon" href="/static/icon.svg"><link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><img src="/static/icon.svg" alt="" width="26" height="26"><b>Upkeep</b><span id="host" class="muted"></span></div>
+  <nav id="tabs" aria-label="Sections">
+    <button data-tab="containers">Containers</button><button data-tab="system">System</button>
+    <button data-tab="activity">Activity</button><button data-tab="settings">Settings</button>
+  </nav>
+</header>
+<main>
+  <div id="banners"></div>
+  <section id="view" aria-live="off"><p class="muted">Loading…</p></section>
+</main>
+<div id="jobbar" hidden></div>
+<div id="toast" role="status" hidden></div>
+<dialog id="dlg"></dialog>
+<script src="/static/app.js"></script>
+</body>
+</html>

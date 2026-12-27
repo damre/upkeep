@@ -1,0 +1,210 @@
+import json, time
+import pytest
+from upkeep import engine as em, system
+APP = "services:\n  app:\n    image: me/app:1.0.0\n    depends_on: [db]\n  db:\n    image: postgres:16.1\n"
+
+def setup(w, health=("app",)):
+    w.release("me/app:1.0.0", "a0"); w.release("postgres:16.1", "p1")
+    d = w.project("proj", APP, {"app": ("me/app:1.0.0", w.image("me/app:1.0.0", "a0")), "db": ("postgres:16.1", w.image("postgres:16.1", "p1"))}, health)
+    w.add(w.tmp); return d
+def job(w, kind, **k):
+    j = w.e.enqueue(kind, kind, **k); w.e.run_job(j); print("\n".join(r["line"] for r in w.e.db.all("SELECT line FROM job_log WHERE job_id=?", j)))
+    return w.e.db.one("SELECT * FROM jobs WHERE id=?", j)
+
+def test_scheduled_run_updates_within_rules(world):
+    w = world; d = setup(w)
+    for t, g in (("1.0.1", "a1"), ("1.2.0", "a2"), ("2.0.0", "a3")): w.release("me/app:" + t, g)
+    w.release("postgres:17.0", "p17"); w.release("postgres:16.2", "p2")
+    assert job(w, "check", packages=False)["status"] == "done"
+    assert (d / "compose.yaml").read_text() == APP  # a manual check never installs
+    assert job(w, "check", packages=False, auto=True)["status"] == "done"
+    assert (d / "compose.yaml").read_text() == APP.replace("1.0.0", "1.2.0").replace("16.1", "16.2")
+    ups = [c[-1] for c in w.load()["calls"] if "up" in c]; assert ups == ["db", "app"]
+    assert w.e.next_target(w.img("app"), True)["tag"] == "2.0.0" and w.e.next_target(w.img("app")) is None
+    assert w.e.next_target(w.img("db"), True) is None  # locked to major 16
+
+def test_failed_update_rolls_back_and_is_not_retried(world):
+    w = world; d = setup(w); w.release("me/app:1.0.1", "bad"); w.s["broken"] = ["sha256:img-bad"]; w.save()
+    j = job(w, "check", packages=False, auto=True)
+    assert j["status"] == "failed" and "Rolled back" in j["summary"] and (d / "compose.yaml").read_text() == APP
+    assert all(c["Image"] in ("sha256:img-a0", "sha256:img-p1") and c["State"]["Running"] for c in w.load()["containers"])
+    n = len([c for c in w.s["calls"] if "up" in c]); assert job(w, "check", packages=False, auto=True)["status"] == "done"
+    assert len([c for c in w.load()["calls"] if "up" in c]) == n
+
+def test_moved_tag_updates_and_rolls_back(world):
+    w = world; txt = "services:\n  x:\n    image: me/x:latest\n"
+    d = w.project("p", txt, {"x": ("me/x:latest", w.image("me/x:latest", "o", "1.0.0"))}); w.add(d)
+    w.release("me/x:latest", "n", "1.1.0"); w.s["broken"] = ["sha256:img-n"]; w.save()
+    assert job(w, "check", packages=False, auto=True)["status"] == "failed"
+    s = w.load(); assert s["containers"][0]["Image"] == "sha256:img-o" == s["tags"]["me/x:latest"]
+    w.s["broken"] = []; w.save(); assert job(w, "upgrade")["status"] == "done"
+    assert w.load()["containers"][0]["Image"] == "sha256:img-n" and (d / "compose.yaml").read_text() == txt
+
+def test_multi_file_project_uses_live_files(world):
+    w = world; fs = {"compose.yaml": "services:\n  a:\n    image: me/a:1.0.0\n", "compose.turn.yaml": "services:\n  a:\n    environment: {X: '1'}\n"}
+    w.release("me/a:1.0.0", "1"); w.release("me/a:1.0.1", "2")
+    d = w.project("m", "", {"a": ("me/a:1.0.0", w.image("me/a:1.0.0", "1"))}, files=fs); w.add(w.tmp)
+    assert job(w, "check", packages=False, auto=True)["status"] == "done"
+    assert all(str(d / "compose.turn.yaml") in c for c in w.load()["calls"] if "up" in c or "pull" in c)
+
+def test_shared_variable_updates_together(world):
+    w = world; t = "services:\n  a:\n    image: me/a:${V}\n  b:\n    image: me/b:${V}\n"
+    for r in "ab": w.release(f"me/{r}:1.0.0", r + "0"); w.release(f"me/{r}:1.0.1", r + "1")
+    d = w.project("s", t, {r: (f"me/{r}:1.0.0", w.image(f"me/{r}:1.0.0", r + "0")) for r in "ab"}, env="V=1.0.0\n"); w.add(d)
+    job(w, "check", packages=False)
+    j = job(w, "upgrade", ids=[w.img("a")["id"]]); assert j["status"] == "failed" and "also change b" in j["summary"]
+    assert (d / ".env").read_text() == "V=1.0.0\n"
+    assert job(w, "upgrade")["status"] == "done" and (d / ".env").read_text() == "V=1.0.1\n"
+
+def test_stopped_and_built_are_left_alone(world):
+    w = world; d = setup(w); w.release("me/app:1.0.1", "a1")
+    for c in w.s["containers"]: c["State"] = {"Running": False}
+    w.save(); assert job(w, "check", packages=False, auto=True)["status"] == "done" and (d / "compose.yaml").read_text() == APP
+
+def test_switches_locks_and_age(world):
+    w = world; d = setup(w); w.release("me/app:1.0.1", "a1"); w.e.db.set("auto_containers", False)
+    job(w, "check", packages=False, auto=True); assert (d / "compose.yaml").read_text() == APP
+    w.e.db.set("auto_containers", True); w.e.db.set("min_age", 3)
+    job(w, "check", packages=False, auto=True); assert (d / "compose.yaml").read_text() == APP
+    w.e.db.update("projects", 1, min_age=0, lock="full"); job(w, "check", packages=False, auto=True); assert (d / "compose.yaml").read_text() == APP
+    w.e.db.update("projects", 1, lock=None); job(w, "check", packages=False, auto=True); assert "1.0.1" in (d / "compose.yaml").read_text()
+
+def test_critical_overrides_rules_but_not_locks(world):
+    w = world; d = setup(w)
+    for t, g in (("1.0.1", "a1"), ("1.0.2", "a2"), ("1.1.0", "a3"), ("2.0.0", "a4")): w.release("me/app:" + t, g)
+    w.e.db.set("rule", "notify"); w.e.db.set("auto_containers", False); w.e.db.set("min_age", 30)
+    w.e.db.run("UPDATE images SET advisory_repo='me/app'")
+    fixed = {"in": "1.0.2"}
+    F = [{"id": "CVE-1", "why": "critical", "url": None}]; from upkeep.security import vkey
+    w.e.security.repo_findings = lambda repo, old, new, ex: F if repo == "me/app" and vkey(old) < vkey(fixed["in"]) and (new is None or vkey(new) >= vkey(fixed["in"])) else []
+    w.e.check_system = lambda log, quick=False: {"packages": []}
+    job(w, "check", packages=False); w.e.db.run("UPDATE images SET advisory_repo='me/app' WHERE service='app'")
+    fixed["in"] = "2.0.0"; j = job(w, "critical", auto=True)
+    assert (d / "compose.yaml").read_text() == APP and "major version or locked" in w.sent[-1]
+    n = len(w.sent); job(w, "critical", auto=True); assert len(w.sent) == n  # told once
+    fixed["in"] = "1.0.2"; assert job(w, "critical", auto=True)["status"] == "done"
+    assert "me/app:1.0.2" in (d / "compose.yaml").read_text()  # smallest version with the fix
+    assert job(w, "critical", auto=True) is None  # quiet, leaves no history
+
+def test_quick_sync_and_unvisited_registry(world):
+    w = world; setup(w); w.e.check_system = lambda log, quick=False: {"packages": []}
+    job(w, "check", packages=False); before = len(w.load()["calls"]); w.reg.calls.clear()
+    job(w, "critical", auto=True); new = w.load()["calls"][before:]
+    assert w.reg.calls == [] and not any("config" in c for c in new) and len(new) == 3  # info, ps, inspect
+
+PK = [{"name": "nginx", "old": "1", "new": "2", "security": True, "reason": "Restarts nginx", "critical": [{"id": "CVE-2", "why": "critical"}]}]
+def test_critical_packages(world, monkeypatch):
+    w = world; got = []; w.e.check_system = lambda log, quick=False: {"packages": PK}; w.e.read_system = lambda: None
+    monkeypatch.setattr(system, "install_critical", lambda n, log: got.append(n)); monkeypatch.setattr(system, "reboot_required", lambda: "Kernel x")
+    monkeypatch.setattr(system, "reboot", lambda: pytest.fail("must never reboot"))
+    assert job(w, "critical", auto=True)["status"] == "done" and got == [["nginx"]] and "NOT ACTIVE until" in w.sent[-1]
+    monkeypatch.setattr(system, "has_needrestart", lambda: False); job(w, "critical", auto=True); assert "needrestart is not installed" in w.sent[-1]; got.pop()
+    def boom(n, log): got.append(n); raise system.CommandError("no")
+    monkeypatch.setattr(system, "install_critical", boom); job(w, "critical", auto=True); job(w, "critical", auto=True); assert len(got) == 2
+    w.e.db.set("auto_critical", False); w.e.db.set("critical_failed", []); job(w, "critical"); assert len(got) == 2
+
+def test_full_upgrade_and_reboot_record(world, monkeypatch):
+    w = world; setup(w); w.release("me/app:1.0.1", "a1"); steps = []
+    for n in ("refresh", "full_upgrade", "reboot"): monkeypatch.setattr(system, n, lambda *a, n=n: steps.append((n, "1.0.1" in (w.tmp / "proj/compose.yaml").read_text())))
+    w.e.read_system = lambda: None; j = job(w, "full")
+    assert steps == [("refresh", True), ("full_upgrade", True), ("reboot", True)] and j["status"] == "rebooting"
+    monkeypatch.setattr(system, "boot_id", lambda: "new"); w.e.after_start(1, .1)
+    assert "all containers are running" in w.e.db.one("SELECT * FROM jobs WHERE id=?", j["id"])["summary"]
+
+def test_full_stops_if_rollback_fails(world, monkeypatch):
+    w = world; setup(w); w.release("me/app:1.0.1", "bad"); w.s["broken"] = ["sha256:img-bad", "sha256:img-a0"]; w.save()
+    monkeypatch.setattr(system, "refresh", lambda *a: pytest.fail("must not reach packages"))
+    j = job(w, "full"); assert j["status"] == "failed" and "Stopped before" in j["summary"]
+
+def test_schedule_inheritance(world):
+    w = world; setup(w); job(w, "check", packages=False); db = w.e.db; now = time.time(); db.set("auto_critical", False)
+    db.set("system_last_sched", now); db.set("system_cron", "0 0 1 1 *"); db.set("check_cron", "0 0 1 1 *")
+    db.run("UPDATE images SET last_sched=?", now); w.e.tick(now + 120); assert not db.all("SELECT 1 FROM jobs WHERE trigger='schedule'")
+    db.update("images", w.img("db")["id"], cron="* * * * *"); w.e.tick(now + 120)
+    j = db.one("SELECT * FROM jobs WHERE trigger='schedule'"); p = json.loads(j["params"]); assert p["ids"] == [w.img("db")["id"]] and not p["packages"]
+
+imgs = lambda w: set(w.load()["images"])
+def test_replaced_images_are_deleted_at_once(world):
+    w = world; setup(w); w.release("me/app:1.0.1", "a1"); w.release("postgres:16.2", "p2")
+    w.s["containers"].append({"Id": "other", "Name": "/x", "Image": "sha256:img-p1", "Created": "1", "State": {"Running": False}, "Config": {"Image": "postgres:16.1", "Labels": {}}})
+    w.save(); job(w, "check", packages=False)
+    assert job(w, "upgrade")["status"] == "done"  # the stopped container still needs postgres 16.1
+    assert "sha256:img-a0" not in imgs(w) and {"sha256:img-a1", "sha256:img-p1", "sha256:img-p2"} <= imgs(w)
+    assert [o["ref"] for o in w.e.db.get("old_images")] == ["postgres:16.1"]
+    w.s["containers"] = [c for c in w.s["containers"] if c["Id"] != "other"]; w.save(); job(w, "check", packages=False)
+    assert "sha256:img-p1" not in imgs(w) and w.e.db.get("old_images") == []
+
+def test_cleanup_switch_and_foreign_tags(world):
+    w = world; setup(w); w.release("me/app:1.0.1", "a1"); w.e.db.set("prune_images", False); job(w, "check", packages=False); job(w, "upgrade")
+    assert "sha256:img-a0" in imgs(w); assert job(w, "cleanup")["status"] == "done" and "sha256:img-a0" not in imgs(w)
+    from upkeep import docker
+    w.image("me/z:latest", "z"); w.s["tags"]["mine/keep:1"] = "sha256:img-z"; w.save()
+    assert docker.drop_image("sha256:img-z", "me/z:latest", set(), print) and "sha256:img-z" in imgs(w)
+
+def test_failed_image_is_deleted_after_rollback(world):
+    w = world; setup(w); w.release("me/app:1.0.1", "bad"); w.s["broken"] = ["sha256:img-bad"]; w.save()
+    job(w, "check", packages=False, auto=True); assert "sha256:img-bad" not in imgs(w) and "sha256:img-a0" in imgs(w)
+
+def test_low_disk_skips_and_retries(world):
+    w = world; d = setup(w); w.release("me/app:1.0.1", "a1"); w.e.db.set("min_free_gb", 1e6)
+    for _ in 1, 2: assert job(w, "check", packages=False, auto=True)["status"] == "failed"
+    assert (d / "compose.yaml").read_text() == APP and sum("Updates are paused" in s for s in w.sent) == 1
+    assert job(w, "full")["status"] == "failed"
+    w.e.db.set("min_free_gb", 0); assert job(w, "check", packages=False, auto=True)["status"] == "done" and "1.0.1" in (d / "compose.yaml").read_text()
+
+def test_failed_download_is_retried(world):
+    w = world; d = setup(w); w.release("me/app:1.0.1", "a1"); r = w.s["remote"].pop("me/app:1.0.1"); w.save()
+    assert job(w, "check", packages=False, auto=True)["status"] == "failed" and (d / "compose.yaml").read_text() == APP
+    w.s["remote"]["me/app:1.0.1"] = r; w.s["images"][r] = w.s["images"].get(r) or {"RepoDigests": ["me/app@sha256:a1"], "Config": {}}; w.save()
+    assert job(w, "check", packages=False, auto=True)["status"] == "done"
+
+def test_restart_is_held_then_forced(world, monkeypatch):
+    w = world; setup(w); job(w, "check", packages=False); did = []; monkeypatch.setattr(system, "reboot", lambda: did.append(1))
+    w.blockers = ["restic-backup.service is running"]
+    j = job(w, "restart"); assert j["status"] == "held" and not did and "Restart held" in w.sent[-1] and w.e.db.get("held_restart")
+    w.e.enqueue("check", "c")  # a held restart blocks nothing
+    w.e.db.run("DELETE FROM jobs"); j = job(w, "restart", force=True)
+    assert j["status"] == "rebooting" and did and w.e.db.get("held_restart") is None
+
+def test_nothing_starts_during_exclusive_jobs(world):
+    w = world; j = w.e.enqueue("full", "f")
+    for st in ("queued", "running", "rebooting"):
+        w.e.db.update("jobs", j, status=st)
+        with pytest.raises(em.Busy): w.e.enqueue("upgrade", "u")
+        w.e.tick(time.time() + 1e6); assert len(w.e.db.all("SELECT 1 FROM jobs")) == 1
+    w.e.await_reboot(j, 0); assert w.e.db.one("SELECT * FROM jobs")["status"] == "failed"; w.e.enqueue("upgrade", "u")
+
+def test_latest_without_labels_uses_numbered_tags(world):
+    w = world; txt = "services:\n  x:\n    image: me/x:latest\n"
+    w.release("me/x:1.4.0", "o"); w.release("me/x:latest", "o"); d = w.project("p", txt, {"x": ("me/x:latest", w.image("me/x:latest", "o"))}); w.add(d)
+    job(w, "check", packages=False); assert w.img("x")["targets"] == []
+    w.release("me/x:1.5.0", "n"); w.release("me/x:latest", "n"); job(w, "check", packages=False)
+    t = w.img("x")["targets"][0]; assert (t["level"], t["version"]) == ("minor", "1.5.0")
+    w.release("me/x:2.0.0", "m"); w.release("me/x:latest", "m"); w.e.db.set("rule", "nonmajor")
+    job(w, "check", packages=False, auto=True); assert w.img("x")["targets"][0]["level"] == "major" and w.load()["containers"][0]["Image"].endswith("img-o")
+
+@pytest.mark.parametrize("rule,moves", [("minor", False), ("nonmajor", True)])
+def test_unknown_version_needs_the_right_rule(world, rule, moves):
+    w = world; d = w.project("p", "services:\n  x:\n    image: me/x:latest\n", {"x": ("me/x:latest", w.image("me/x:latest", "o"))}); w.add(d)
+    w.release("me/x:latest", "n"); w.e.db.set("rule", rule); assert job(w, "check", packages=False, auto=True)["status"] == "done"
+    assert w.load()["containers"][0]["Image"].endswith("img-n") is moves
+
+ch = lambda w: [(c["kind"], c["item"], c["before"], c["after"], c["result"]) for c in w.e.db.all("SELECT * FROM changes ORDER BY id")]
+def test_container_changes_are_recorded(world):
+    w = world; d = setup(w); w.release("me/app:1.0.1", "a1"); job(w, "check", packages=False); assert ch(w) == []
+    job(w, "check", packages=False, auto=True)
+    assert ch(w) == [("container", "proj/app", "1.0.0", "1.0.1", "updated"), ("image", "me/app:1.0.0", "img-a0"[0:12], None, "deleted")] and str(d) in w.e.db.one("SELECT detail FROM changes")["detail"]
+    w.release("me/app:1.0.2", "bad"); w.s["broken"] = ["sha256:img-bad"]; w.save(); job(w, "check", packages=False, auto=True)
+    assert ("container", "proj/app", "1.0.1", "1.0.2", "rolled back") in ch(w)
+
+def test_package_changes_are_recorded_even_on_failure(world, monkeypatch):
+    w = world; st = [{"a": "1", "b": "1", "c": "1"}, {"a": "2", "b": "1", "d": "1"}]; monkeypatch.setattr(system, "installed", lambda: st.pop(0))
+    w.e.check_system = lambda log, quick=False: {"packages": []}
+    def boom(*a): raise system.CommandError("half way")
+    monkeypatch.setattr(system, "install_easy", boom); assert job(w, "easy")["status"] == "failed"
+    assert [c[1:] for c in ch(w)] == [("a", "1", "2", "updated"), ("c", "1", None, "removed"), ("d", None, "1", "installed")]
+
+def test_changes_are_kept_longer(world):
+    db = world.e.db; ids = [db.run("INSERT INTO jobs(kind,title,trigger,params,status,created,finished) VALUES('x','x','x','{}','done',?,1)", time.time() - days * 86400) for days in (100, 100, 800)]
+    for i in ids[1:]: world.e.changed("server", "Restart", job=i)
+    world.e.forget_old(); assert [j["id"] for j in db.all("SELECT id FROM jobs")] == [ids[1]]
