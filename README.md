@@ -113,6 +113,7 @@ Containers work the same as elsewhere. Packages do not, because Arch does not su
 
 - **Nothing is installed automatically**, including critical fixes. You get a message, and use **Full upgrade and restart**.
 - Before the upgrade you see which packages it replaces, and the news from archlinux.org since your last one. Some upgrades need manual steps, so read it.
+- Upkeep warns you when the news cannot be read, and when your mirror is more than three days behind. It sees exactly what your own mirrors and repositories in `pacman.conf` offer.
 - Checks use a separate copy of the package lists, so they never leave the system half refreshed.
 - The upgrade installs the keyring first, then everything else, and trims the package cache if `pacman-contrib` is installed. If pacman has a question that is not safe to answer with its default, it stops.
 - Upkeep lists `.pacnew` files to merge and services that still use old libraries. It does not remove orphans or update AUR packages.
@@ -140,7 +141,7 @@ Ordinary packages waiting for the button and unreachable vulnerability feeds are
 
 ## Activity
 
-Every action is kept with its log, except critical checks that found nothing. **Changes only** shows what was really modified: containers with old and new version, edited compose files, packages (compared before and after, so failed installs are covered too), deleted images, restarts, and changes to rules and settings. **Cleanups** lists the deleted images and how much space each could free. Checks are kept for 90 days, changes for two years. Changes made outside Upkeep, for example with `apt` in a terminal, are not recorded.
+Every action is kept with its log, except critical checks that found nothing. **Changes only** shows what was really modified: containers with old and new version, edited compose files, packages (compared before and after, so failed installs are covered too), deleted images, restarts, and changes to rules and settings. **Cleanups** lists the deleted images and how much space each could free. The list shows 50 entries per page, or 25, 100 or 200. The filter, page and page size are in the address, so you can reload or bookmark a view. Checks are kept for 90 days, changes for two years. Changes made outside Upkeep, for example with `apt` in a terminal, are not recorded.
 
 ## What it does not update
 

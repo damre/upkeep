@@ -84,3 +84,12 @@ def test_tracker(monkeypatch):
     assert f("php", "7-1", "8-1") == ["CVE-1-1"] and f("php", "7-1", "8-1", True) == ["CVE-1-1", "CVE-1-3"] and not f("php", "8-1", "9-1", True) and not f("php", "6-1", "7-1", True)
     assert f("docker", "1:28.0.0-1", "1:29.1.0-1") == ["G"] and not f("docker", "1:29.1.0-1", "1:29.2.0-1")
     assert sec.ecosystem({"ID": "arch"}) == "Arch"
+
+
+def test_warns_about_missing_news_and_old_mirror(pac, monkeypatch):
+    db = arch.LISTS / "sync/extra.db"; db.touch(); assert arch.status([])["warnings"] == []
+    os.utime(db, (1, time.time() - 5 * 86400)); assert "5 days old" in arch.status([])["warnings"][0]
+    def down(*a, **k): raise httpx.ConnectError("x")
+    monkeypatch.setattr(arch.httpx, "get", down)
+    good = arch._news[1]; monkeypatch.setattr(arch, "_news", (time.time() - 7200, good)); assert len(arch.preview()["warnings"]) == 1  # yesterday's news is still fine
+    monkeypatch.setattr(arch, "_news", (0, [])); w = arch.preview(); assert w["news"] == [] and "news could not be read" in w["warnings"][0]

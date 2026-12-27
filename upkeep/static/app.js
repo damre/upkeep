@@ -6,7 +6,7 @@ const SHORT = {notify: "Notify only", rebuild: "Auto: rebuilds", patch: "Auto: p
 const LOCKS = {none: "No lock", major: "Stay on this major version", minor: "Stay on this minor version", full: "Never update"};
 const LEVEL = {rebuild: "rebuild", patch: "patch", minor: "minor", major: "major", unknown: "new build"};
 const FROM = {project: "this project", source: "its folder", global: "the global setting"};
-let S = null, tab = location.hash.slice(1) || "containers", drawn = "", lastJob = null;
+let S = null, tab = "containers", drawn = "", lastJob = null;
 
 async function api(path, method = "GET", body) {
   let r;
@@ -69,6 +69,7 @@ function vContainers() {
     <div class="row"><button data-act="prules" data-id="${p.id}">Project rules</button><button data-act="ignore" data-id="${p.id}">Ignore</button></div></div>
     ${p.error ? `<div class="err pad">${esc(p.error)}</div>` : ""}${p.images.map(imageRow).join("")}</div>`).join("") : `<div class="card pad muted">Scanning. Projects appear here when the first check finishes.</div>`);
 }
+const warnBox = w => (w || []).map(x => `<div class="banner bad">${esc(x)}.</div>`).join("");
 const newsBox = n => n?.length ? `<div class="banner"><b>Arch news since your last upgrade.</b> Read it first, because some upgrades need manual steps.<ul>${n.map(x => `<li><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a></li>`).join("")}</ul></div>` : "";
 function vSystem() {
   const y = S.system, pk = y.packages, easy = pk.filter(p => !p.reason).length, crit = pk.filter(p => p.critical?.length).length;
@@ -76,7 +77,7 @@ function vSystem() {
   return `<div class="head"><div><h1>${pk.length ? plural(pk.length, "package") + " to upgrade" : y.checked ? "Packages are up to date" : "Packages not checked yet"}</h1>
     <div class="muted">${esc(h.os)}, kernel ${esc(h.kernel)}. Checked ${when(y.checked)}, next check ${when(S.next.system)}</div></div>
     <div class="row"><button data-act="check">Check now</button>${h.arch ? "" : `<button data-act="easy" ${easy ? "" : "disabled"}>Install ${easy || ""} easy</button>`}<button class="primary" data-act="full">Full upgrade and restart</button></div></div>
-  ${newsBox(y.news)}${y.problem ? `<div class="banner bad">pacman cannot plan the upgrade: ${esc(y.problem)}</div>` : ""}
+  ${warnBox(y.warnings)}${newsBox(y.news)}${y.problem ? `<div class="banner bad">pacman cannot plan the upgrade: ${esc(y.problem)}</div>` : ""}
   <div class="card pad"><h2>Critical security fixes</h2><p class="muted">${h.arch ? `Arch has no way to install a single fix, so you get a message and use the full upgrade. Its list of known flaws is incomplete: upgrade regularly, also when nothing is marked critical. Last check ${when(cs?.checked)}.` : S.settings.auto_critical ? `Installed automatically. Next check ${when(S.next.critical)}, last check ${when(cs?.checked)}.` : "Automatic installation is off."}
     ${crit ? `<b class="err">${plural(crit, "waiting package")} ${crit === 1 ? "fixes" : "fix"} a critical flaw.</b>` : ""}</p>${(cs?.errors || []).map(e => `<div class="err">${esc(e)}</div>`).join("")}<button data-act="critical">Check critical fixes now</button></div>
   ${pk.length ? `<div class="card scroll"><table><thead><tr><th>Package</th><th>Change</th><th>When it installs</th></tr></thead><tbody>${pk.map(p => `<tr><td><b>${esc(p.name)}</b>${p.critical?.length ? `<div class="small"><span class="tag bad">Critical</span> ${cves(p.critical)}</div>` : p.security ? `<div class="small muted">Security update</div>` : ""}</td>
@@ -88,7 +89,8 @@ const JOB = {held: "Restart held", done: "Done", failed: "Failed", running: "Run
 const KIND = {container: "Container", package: "Package", image: "Old image", server: "Server", setting: "Setting", other: "Earlier"};
 const change = c => `<li><span class="muted">${KIND[c.kind]}</span> <b>${esc(c.item)}</b> ${c.kind === "setting" || c.kind === "other" ? "" : `<span class="tag ${{failed: "bad", "rolled back": "warn", removed: "warn"}[c.result] || ""}">${esc(c.result)}</span>`}
   ${c.before || c.after ? `<span class="mono">${c.before ? esc(c.before) : ""}${c.before && c.after ? " → " : ""}${c.after ? esc(c.after) : ""}</span>` : ""}${c.detail ? `<br><span class="small muted">${esc(c.detail)}</span>` : ""}</li>`;
-let A = {only: "all", limit: 50, jobs: null, more: false};
+const SIZES = [25, 50, 100, 200];
+let A = {only: "all", limit: 50, page: 1, jobs: null, total: 0};
 const FILTER = {all: "Everything", changes: "Changes only", cleanups: "Cleanups", failed: "Failed or held"};
 const EMPTY = {all: "Nothing has run yet.", changes: "Nothing has been changed yet.", cleanups: "No old images have been deleted yet.", failed: "Nothing has failed."};
 const shown = j => A.only === "changes" ? j.changes : A.only === "cleanups" ? j.changes.filter(c => c.kind === "image") : [];
@@ -96,7 +98,35 @@ const cleaned = j => { const d = j.changes.filter(c => c.kind === "image"); retu
 const vActivity = () => `<div class="head"><h1>Activity</h1><div class="seg" role="group" aria-label="Show">${Object.entries(FILTER).map(([k, t]) => `<button data-act="filter" data-only="${k}" aria-pressed="${A.only === k}">${t}</button>`).join("")}</div></div>` +
   (!A.jobs ? `<p class="muted">Loading…</p>` : A.jobs.length ? `<div class="card">${A.jobs.map(j => `<div class="entry"><button class="job" data-act="log" data-id="${j.id}"><span class="tag ${j.status === "failed" ? "bad" : j.status === "done" ? "" : "warn"}">${JOB[j.status]}</span>
   <span><b>${esc(j.title)}</b> ${j.changes.length && !shown(j).length ? `<span class="tag">${plural(j.changes.length, "change")}</span>` : ""}${j.kind === "settings" && A.only === "changes" ? "" : `<br><span class="muted small">${esc(j.summary)}</span>`}${cleaned(j)}</span><span class="muted small" title="${esc(new Date(j.created * 1000).toLocaleString())}">${when(j.created)}</span></button>
-  ${shown(j).length ? `<ul class="changes">${shown(j).slice(0, 15).map(change).join("")}</ul>${shown(j).length > 15 ? `<details class="changes"><summary>${shown(j).length - 15} more</summary><ul>${shown(j).slice(15).map(change).join("")}</ul></details>` : ""}` : ""}</div>`).join("")}</div>${A.more ? `<button data-act="older">Show older</button>` : ""}` : `<div class="card pad muted">${EMPTY[A.only]}</div>`);
+  ${shown(j).length ? `<ul class="changes">${shown(j).slice(0, 15).map(change).join("")}</ul>${shown(j).length > 15 ? `<details class="changes"><summary>${shown(j).length - 15} more</summary><ul>${shown(j).slice(15).map(change).join("")}</ul></details>` : ""}` : ""}</div>`).join("")}</div>${pager()}` : `<div class="card pad muted">${EMPTY[A.only]}</div>`);
+const pager = () => {
+  const last = Math.max(1, Math.ceil(A.total / A.limit)), from = (A.page - 1) * A.limit;
+  const btn = (n, text, on) => `<button data-act="page" data-page="${n}" ${on ? "" : "disabled"}>${text}</button>`;
+  return `<div class="pager" role="navigation" aria-label="Pages"><label class="muted">Per page <select name="per">${SIZES.map(n => `<option ${n === A.limit ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+  <span class="muted">${from + 1} to ${from + A.jobs.length} of ${A.total}</span>
+  <span class="row">${btn(1, "First", A.page > 1)}${btn(A.page - 1, "Newer", A.page > 1)}<span>Page ${A.page} of ${last}</span>${btn(A.page + 1, "Older", A.page < last)}${btn(last, "Last", A.page < last)}</span></div>`;
+};
+
+// ---- address: #activity?show=changes&per=100&page=2, with defaults left out
+const address = () => {
+  const q = new URLSearchParams();
+  if (A.only !== "all") q.set("show", A.only);
+  if (A.limit !== 50) q.set("per", A.limit);
+  if (A.page > 1) q.set("page", A.page);
+  return "#" + tab + (tab === "activity" && `${q}` ? "?" + q : "");
+};
+function readAddress() {
+  const [t, rest] = location.hash.slice(1).split("?"), q = new URLSearchParams(rest), per = Number(q.get("per")), page = Number(q.get("page"));
+  tab = Object.hasOwn(VIEWS, t) ? t : "containers";
+  if (tab === "activity") A = {only: Object.hasOwn(FILTER, q.get("show")) ? q.get("show") : "all", limit: SIZES.includes(per) ? per : 50,
+    page: Number.isSafeInteger(page) && page > 0 && page <= 1e9 ? page : 1, jobs: null, total: 0};
+}
+function go(change) {
+  Object.assign(A, {jobs: null}, change);
+  if (address() !== location.hash) history.pushState(null, "", address());
+  render(true); scrollTo(0, 0);
+  return load();
+}
 
 const field = (k, label, hint, v = S.settings[k], type = "text") => `<label class="f"><span>${label}</span><input name="${k}" type="${type}" value="${esc(v)}" ${type === "number" ? "min=0 step=any" : ""} autocomplete="off">${hint ? `<small>${hint}</small>` : ""}</label>`;
 const box = (k, label, hint) => `<label class="c"><input type="checkbox" name="${k}" ${S.settings[k] ? "checked" : ""}><span>${label}<small>${hint}</small></span></label>`;
@@ -136,7 +166,6 @@ const VIEWS = {containers: vContainers, system: vSystem, activity: vActivity, se
 
 function render(force) {
   if (!S) return;
-  if (!VIEWS[tab]) tab = "containers";
   document.querySelectorAll("#tabs button").forEach(b => b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
   $("#host").textContent = S.host.hostname || "";
   const v = vulnerable();
@@ -149,6 +178,7 @@ function render(force) {
   const run = S.jobs.find(j => ["running", "rebooting"].includes(j.status)) || S.jobs.find(j => j.status === "queued"), bar = $("#jobbar");
   bar.hidden = !run;
   if (run) bar.innerHTML = `<span class="spin"></span><span>${esc(run.title)}</span><button data-act="log" data-id="${run.id}">View log</button>`;
+  if (!force && document.activeElement?.name === "per") return;  // would close the open list
   // Never redraw a form while someone is typing in it
   if (!force && tab === "settings" && drawn) return;
   const html = VIEWS[tab]();
@@ -157,7 +187,12 @@ function render(force) {
 async function load(force) {
   try {
     S = await api("state");
-    if (tab === "activity") { const only = A.only, r = await api(`activity?only=${only}&limit=${A.limit}`); if (only === A.only) Object.assign(A, r); }
+    if (tab === "activity") {
+      const asked = address(), r = await api(`activity?only=${A.only}&limit=${A.limit}&page=${A.page}`);
+      if (asked !== address()) return;  // the user moved on, and that has its own request
+      Object.assign(A, r);
+      if (asked !== address()) history.replaceState(null, "", address());
+    }
     render(force);
   }
   catch (e) { S ? toast(e.message) : $("#view").innerHTML = `<div class="card pad">${esc(e.message)}</div>`; }
@@ -213,7 +248,7 @@ async function fullDialog() {
   const p = await api("full/preview"), r = ready(), m = images().filter(i => i.running && i.major);
   open(`<h2>Full upgrade and restart</h2><p>${esc(S.host.hostname)} will update ${plural(r.length, "container")}, upgrade all packages, clean up, then restart. Everything it hosts is offline during the restart.</p>
    ${inTheWay(p)}${p.blockers.length ? `<p class="muted">If that is still running at the end, the restart is held until you decide.</p>` : ""}
-   ${newsBox(p.news)}
+   ${warnBox(p.warnings)}${newsBox(p.news)}
    ${p.removals.length ? `<div class="banner bad">The upgrade removes: ${p.removals.map(esc).join(", ")}</div>` : ""}
    ${p.unused.length ? `<p class="muted">Cleanup removes ${plural(p.unused.length, "unused package")}: <span class="mono">${p.unused.map(esc).join(", ")}</span></p>` : ""}
    <p class="muted">It stops before touching packages if a container cannot be brought back. More packages may appear once the package lists are refreshed, but it stops if any new removal turns up.</p>
@@ -249,8 +284,8 @@ async function showLog(id) {
 const ACT = {
   close: () => dlg.close(), add: addDialog, all: allDialog, full: fullDialog, pick: (_, b) => { dlg.querySelector("[name=path]").value = b.dataset.path; },
   check: () => start("check"), critical: () => start("critical"), easy: () => start("system/easy"), log: showLog,
-  filter: (_, b) => { A = {only: b.dataset.only, limit: 50, jobs: null, more: false}; render(true); return load(); },
-  older: () => { A.limit += 100; return load(); },
+  filter: (_, b) => go({only: b.dataset.only, page: 1}),
+  page: (_, b) => go({page: Number(b.dataset.page)}),
   restart: restartDialog, dismiss: async () => { await api("restart/dismiss", "POST", {}); load(true); },
   cleanup: () => open(`<h2>Delete old images</h2><p>Deletes images Upkeep replaced, plus any other image that has no tag and is not used by a container. Volumes are not touched.</p>${foot("Delete old images")}`, () => start("cleanup")),
   up: id => start("upgrade", {ids: [id]}),
@@ -266,9 +301,12 @@ const ACT = {
 };
 document.addEventListener("click", async e => {
   const t = e.target.closest("[data-tab]"), b = e.target.closest("[data-act]");
-  if (t) { tab = t.dataset.tab; history.replaceState(null, "", "#" + tab); render(true); if (tab === "activity") load(); }
+  if (t) { tab = t.dataset.tab; go({page: 1}); }
   if (b && !b.disabled) try { await ACT[b.dataset.act](Number(b.dataset.id), b); } catch (x) { toast(x.message); }
 });
+document.addEventListener("change", e => { if (e.target.name === "per") go({limit: Number(e.target.value), page: 1}); });
+addEventListener("popstate", () => { readAddress(); render(true); load(); });
+readAddress();
 document.addEventListener("submit", async e => {
   if (e.target.id !== "settings") return;
   e.preventDefault();

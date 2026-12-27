@@ -99,8 +99,24 @@ def news(since: float) -> list[dict]:
                                     "ts": email.utils.parsedate_to_datetime(tag("pubDate", x)).timestamp()}
                                    for x in re.findall(r"<item>(.*?)</item>", r.text, re.S)])
         except (httpx.HTTPError, ValueError, TypeError):
-            pass
+            pass  # warnings() says so
     return [n for n in _news[1] if n["ts"] > since and n["url"].startswith("https://archlinux.org/")]
+
+
+def warnings() -> list[str]:
+    """Reasons not to trust an empty list. Call after news()."""
+    out = []
+    if not _news[1] or time.time() - _news[0] > 86400:
+        out.append("The Arch news could not be read. Look at archlinux.org/news yourself before upgrading")
+    try:
+        # pacman gives the file the mirror's own date, and `extra` normally changes several times a day
+        days = (time.time() - (LISTS / "sync/extra.db").stat().st_mtime) / 86400
+        if days > 3:
+            out.append(f"Your mirror's package list is {days:.0f} days old, so newer upgrades and fixes are missing here. "
+                       "Choose another mirror in /etc/pacman.d/mirrorlist")
+    except OSError:
+        pass
+    return out
 
 
 def pacnew() -> list[str]:
@@ -132,13 +148,13 @@ def status(hold: list[str]) -> dict:
     except CommandError as e:
         problem = str(e)
     return {"checked": time.time(), "packages": pkgs, "removals": removals, "stale_services": stale_services(),
-            "news": news(last_upgrade()) if pkgs else [], "pacnew": pacnew(), "problem": problem}
+            "news": news(last_upgrade()), "warnings": warnings(), "pacnew": pacnew(), "problem": problem}
 
 
 def preview() -> dict:
     new, removals = plan()
     count = len(new) + sum(not p["reason"].startswith("Ignored") for p in pending())
-    return {"packages": count, "removals": removals, "unused": [], "news": news(last_upgrade())}
+    return {"packages": count, "removals": removals, "unused": [], "news": news(last_upgrade()), "warnings": warnings()}
 
 
 def fingerprint() -> str:

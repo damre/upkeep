@@ -48,7 +48,9 @@ def test_activity_filter_and_settings_history(c, tmp_path):
     g = lambda o, **k: c.get("/api/activity", params={"only": o, **k}).json()
     a = g("changes")["jobs"]; assert len(a) == 1 and {(x["item"], x["before"], x["after"]) for x in a[0]["changes"]} == {("settings: rule", "minor", "patch"), ("settings: telegram_token", "empty", "set")}
     assert "secret" not in c.get("/api/activity").text and len(g("all")["jobs"]) == 2 and [x["id"] for x in g("failed")["jobs"]] == [j]
-    assert g("all", limit=1)["more"] and c.get("/api/activity?only=x").status_code == 422
+    r = [g("all", limit=1, page=p) for p in (1, 2, 99)]; assert [x["page"] for x in r] == [1, 2, 2] and r[0]["total"] == 2 and r[0]["jobs"][0]["id"] > r[1]["jobs"][0]["id"] == r[2]["jobs"][0]["id"]
+    assert g("cleanups") == {"jobs": [], "total": 0, "page": 1} and c.get("/api/activity?page=0").status_code == c.get("/api/activity?limit=500").status_code == 422
+    assert c.get("/api/activity?only=x").status_code == 422
 def test_older_jobs_are_marked_once(tmp_path):
     from upkeep.db import DB
     d = DB(tmp_path / "x.db"); d.run("DELETE FROM settings")

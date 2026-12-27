@@ -210,15 +210,18 @@ def create_app(data: Path, background: bool = True, team: str = "", aud: str = "
                          "critical": next_run(settings["critical_cron"], now) if settings["auto_critical"] else None}}
 
     @app.get("/api/activity")
-    def activity(only: Literal["all", "changes", "cleanups", "failed"] = "all", limit: int = Query(50, ge=1, le=1000)):
+    def activity(only: Literal["all", "changes", "cleanups", "failed"] = "all",
+                 limit: int = Query(50, ge=1, le=200), page: int = Query(1, ge=1, le=10**9)):
         where = {"all": "1", "changes": "id IN (SELECT job_id FROM changes)",
                  "cleanups": "kind='cleanup' OR id IN (SELECT job_id FROM changes WHERE kind='image')",
                  "failed": "status IN ('failed','held')"}[only]
+        total = db.one(f"SELECT COUNT(*) n FROM jobs WHERE {where}")["n"]
+        page = min(page, max(1, -(-total // limit)))  # an old link may point past the end
         jobs = db.all("SELECT id,kind,title,trigger,status,summary,created,started,finished FROM jobs "
-                      f"WHERE {where} ORDER BY id DESC LIMIT ?", limit + 1)
-        for j in jobs[:limit]:
+                      f"WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?", limit, (page - 1) * limit)
+        for j in jobs:
             j["changes"] = db.all("SELECT kind,item,before,after,result,detail FROM changes WHERE job_id=? ORDER BY id", j["id"])
-        return {"jobs": jobs[:limit], "more": len(jobs) > limit}
+        return {"jobs": jobs, "total": total, "page": page}
 
     @app.get("/api/jobs/{jid}")
     def job(jid: int, after: int = 0):
