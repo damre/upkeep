@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 # Root is needed for apt, Docker and restarting the server
+ExecStartPre=/opt/upkeep/prepare.sh
 ExecStart=/opt/upkeep/venv/bin/python -m upkeep.app
 WorkingDirectory=/opt/upkeep
 EnvironmentFile=-/etc/upkeep/upkeep.env
@@ -15,6 +16,7 @@ UMask=0077
 Nice=10
 Restart=on-failure
 RestartSec=5
+TimeoutStartSec=600
 
 [Install]
 WantedBy=multi-user.target

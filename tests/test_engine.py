@@ -216,3 +216,29 @@ def test_cleanups_are_listed_with_size(world):
     from upkeep.engine import freed
     assert freed(1_540_000_000) == "Freed up to 1.5 GB" and freed(42_000_000) == "Freed up to 42 MB"
     w.e.remember_old("sha256:img-gone", "me/app:0.9"); job(w, "cleanup"); assert len(q()) == 1
+
+def test_arch_critical_packages_only_send_a_message(world, monkeypatch):
+    w = world; monkeypatch.setattr(system, "ARCH", True); monkeypatch.setattr(system, "install_critical", lambda *a: 1 / 0)
+    st = {"packages": [{"name": "php", "new": "8", "critical": [{"id": "CVE-1"}]}]}; w.e.job = None
+    news, bad = w.e.apply_critical(print, st); assert "Needs the full upgrade" in news[0] and not bad and w.e.apply_critical(print, st) == ([], [])
+
+def test_pause_checks_but_changes_nothing(world, monkeypatch):
+    from upkeep.engine import Paused
+    w = world; setup(w); w.release("me/app:1.0.1", "a1"); job(w, "check", packages=False); w.e.db.set("paused", True); start = w.load()
+    installs = []; monkeypatch.setattr(system, "install_easy", lambda *a: installs.append(1) or []); monkeypatch.setattr(system, "install_critical", lambda *a: installs.append(1))
+    w.e.check_system = lambda log, quick=False: {"packages": [{"name": "openssl", "new": "2", "critical": [{"id": "CVE-9"}]}]}
+    assert job(w, "check", auto=True)["status"] == "done" and w.img("app")["targets"][0]["tag"] == "1.0.1"
+    monkeypatch.setattr(system, "reboot", lambda: installs.append(1)); w.sent.clear(); w.e.db.set("auto_critical", True); w.e.sync = lambda *a, **k: None
+    w.e.assess_image = lambda i: {"findings": []}; job(w, "critical", auto=True); assert "Not installed because Upkeep is paused" in w.sent[-1]
+    n = len(w.sent); job(w, "critical", auto=True); assert len(w.sent) == n  # said once
+    for k in ("upgrade", "easy", "full", "restart", "cleanup"):
+        with pytest.raises(Paused): w.e.enqueue(k, k)
+    w.e.db.set("paused", False); ids = [w.e.enqueue(k, k) for k in ("upgrade", "easy", "cleanup", "restart")]; w.e.db.set("paused", True)  # queued before the pause
+    for j in ids: w.e.run_job(j)
+    st = [w.e.db.one("SELECT status,summary FROM jobs WHERE id=?", j) for j in ids]; assert all(x["status"] == "failed" and "paused" in x["summary"] for x in st), st
+    now = w.load(); new = now.pop("calls")[len(start.pop("calls")):]; assert not installs and now == start
+    assert new and not [c for c in new if {"pull", "up", "rm", "prune", "restart", "stop"} & set(c)], new
+
+def test_resume_updates_on_next_run(world):
+    w = world; setup(w); w.release("me/app:1.0.1", "a1"); w.e.db.set("paused", True); job(w, "check", packages=False, auto=True); assert w.img("app")["targets"]
+    w.e.db.set("paused", False); job(w, "check", packages=False, auto=True); assert not w.img("app")["targets"]

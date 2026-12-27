@@ -6,7 +6,8 @@ An update counts when the installed version is affected, the new version is not,
   - rated high (CVSS 7+), for systems on the user's "exposed" list. A kernel on that list counts
     whenever the new one comes from the distro's security archive or fixes one of its advisories.
 
-Distro packages are looked up in OSV.dev, which covers Ubuntu and Debian. Vendor packages and
+Distro packages are looked up in OSV.dev, which covers Ubuntu and Debian, or in Arch's own tracker,
+which is far from complete. Vendor packages and
 containers use the security advisories the project publishes on GitHub.
 """
 from __future__ import annotations
@@ -21,6 +22,12 @@ VENDOR_PACKAGES = {"docker-ce": "moby/moby", "containerd.io": "containerd/contai
                    "cloudflared": "cloudflare/cloudflared", "jellyfin": "jellyfin/jellyfin",
                    "jellyfin-server": "jellyfin/jellyfin", "docker-compose-plugin": "docker/compose",
                    "docker-buildx-plugin": "docker/buildx"}
+# Arch ships these unmodified, under the upstream version number
+ARCH_PACKAGES = {"docker": "moby/moby", "containerd": "containerd/containerd", "docker-compose": "docker/compose",
+                 "docker-buildx": "docker/buildx", "grafana": "grafana/grafana",
+                 "prometheus": "prometheus/prometheus", "caddy": "caddyserver/caddy", "traefik": "traefik/traefik",
+                 "tailscale": "tailscale/tailscale"}
+ARCH_TRACKER = "https://security.archlinux.org/issues/all.json"
 # Images whose source label is missing or points at a packaging repository
 IMAGE_REPOS = {"linuxserver/bazarr": "morpheus65535/bazarr", "linuxserver/sonarr": "Sonarr/Sonarr",
                "linuxserver/radarr": "Radarr/Radarr", "linuxserver/prowlarr": "Prowlarr/Prowlarr",
@@ -32,13 +39,13 @@ IMAGE_REPOS = {"linuxserver/bazarr": "morpheus65535/bazarr", "linuxserver/sonarr
 
 
 # Default "exposed" list: things that face the network or guard root. Names may not be installed.
-EXPOSED = """linux-image* linux-generic* linux-virtual*
+EXPOSED = """linux-image* linux-generic* linux-virtual* linux linux-lts linux-zen linux-hardened
 openssh* dropbear* openssl libssl* libgnutls*
 wireguard* openvpn* strongswan* libstrongswan* tailscale cloudflared
 nginx* apache2* haproxy* caddy* traefik* varnish* lighttpd* php*-fpm libnghttp2*
-docker-ce* docker.io containerd* runc podman*
-sudo sudo-rs polkitd* libpolkit* libpam*
-bind9* unbound* dnsmasq* postfix* exim4* dovecot* samba* vsftpd* proftpd* xrdp*
+docker-ce* docker.io docker containerd* runc podman*
+sudo sudo-rs polkitd* libpolkit* polkit libpam* pam gnutls apache php-legacy
+bind9* bind unbound* dnsmasq* postfix* exim4* dovecot* samba* vsftpd* proftpd* xrdp*
 jellyfin* fail2ban"""
 
 
@@ -107,12 +114,19 @@ def on_list(names: list[str], patterns: list[str]) -> bool:
 def ecosystem(rel: dict | None = None) -> str | None:
     rel = rel or platform.freedesktop_os_release()
     vid = rel.get("VERSION_ID", "")
+    if rel.get("ID") == "arch":
+        return "Arch"
     if rel.get("ID") == "debian" and vid:
         return f"Debian:{vid.split('.')[0]}"
     if rel.get("ID") == "ubuntu" and vid:
         year, _, month = vid.partition(".")
         return f"Ubuntu:{vid}" + (":LTS" if month == "04" and int(year) % 2 == 0 else "")
     return None
+
+
+def vercmp(a: str, b: str) -> int:
+    """Compare two versions the way pacman does."""
+    return int(capture(["vercmp", a, b]))
 
 
 def source_of(name: str, version: str) -> tuple[str, str]:
@@ -236,6 +250,8 @@ class Security:
 
     def package_findings(self, name: str, old: str, new: str, eco: str | None, exposed: bool,
                          from_security: bool = False) -> list[dict]:
+        if eco == "Arch":
+            return self.arch_findings(name, old, new, exposed)
         if name in VENDOR_PACKAGES:
             strip = lambda v: re.sub(r"^\d+:", "", v)
             return self.repo_findings(VENDOR_PACKAGES[name], strip(old), strip(new), exposed)
@@ -267,6 +283,23 @@ class Security:
             for cve, (rating, score) in zip(rest, ex.map(lambda c: self.osv_severity(by_cve[c]), rest)):
                 if why := grade(rating, score, False, exposed):
                     out.append(finding(cve, why))
+        return out[:10]
+
+    def arch_findings(self, name: str, old: str, new: str, exposed: bool) -> list[dict]:
+        groups = self._json("arch", self.ttl, lambda: self._changed(ARCH_TRACKER) or [], "Arch security tracker")
+        out, kev = [], self.kev()
+        for g in groups:
+            if name not in g["packages"] or g["status"] != "Fixed" or not g.get("fixed"):
+                continue
+            if not (vercmp(g["affected"], old) <= 0 and vercmp(old, g["fixed"]) < 0 <= vercmp(new, g["fixed"])):
+                continue
+            hit = [c for c in g["issues"] if c in kev]
+            if why := grade(g.get("severity"), 0, bool(hit), exposed):
+                out += [{"id": c, "why": why, "url": f"https://security.archlinux.org/{c}"} for c in hit or g["issues"]]
+        if repo := ARCH_PACKAGES.get(name) or VENDOR_PACKAGES.get(name):
+            strip = lambda v: re.sub(r"^\d+:|-[\d.]+$", "", v)
+            known = {f["id"] for f in out}
+            out += [f for f in self.repo_findings(repo, strip(old), strip(new), exposed) if f["id"] not in known]
         return out[:10]
 
     def mark_packages(self, pkgs: list[dict], watch: list[str]) -> list[dict]:

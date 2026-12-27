@@ -32,7 +32,7 @@ fi
 if [[ -f /etc/systemd/system/upkeep.service ]]; then
   systemctl disable --now --quiet upkeep
 fi
-rm -rf /opt/upkeep
+rm -rf /opt/upkeep /var/cache/upkeep
 rm -f /etc/systemd/system/upkeep.service /etc/needrestart/conf.d/upkeep.conf
 systemctl daemon-reload
 if [[ -n $purge ]]; then

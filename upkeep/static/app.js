@@ -69,17 +69,20 @@ function vContainers() {
     <div class="row"><button data-act="prules" data-id="${p.id}">Project rules</button><button data-act="ignore" data-id="${p.id}">Ignore</button></div></div>
     ${p.error ? `<div class="err pad">${esc(p.error)}</div>` : ""}${p.images.map(imageRow).join("")}</div>`).join("") : `<div class="card pad muted">Scanning. Projects appear here when the first check finishes.</div>`);
 }
+const newsBox = n => n?.length ? `<div class="banner"><b>Arch news since your last upgrade.</b> Read it first, because some upgrades need manual steps.<ul>${n.map(x => `<li><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a></li>`).join("")}</ul></div>` : "";
 function vSystem() {
   const y = S.system, pk = y.packages, easy = pk.filter(p => !p.reason).length, crit = pk.filter(p => p.critical?.length).length;
   const h = S.host, cs = S.critical;
   return `<div class="head"><div><h1>${pk.length ? plural(pk.length, "package") + " to upgrade" : y.checked ? "Packages are up to date" : "Packages not checked yet"}</h1>
     <div class="muted">${esc(h.os)}, kernel ${esc(h.kernel)}. Checked ${when(y.checked)}, next check ${when(S.next.system)}</div></div>
-    <div class="row"><button data-act="check">Check now</button><button data-act="easy" ${easy ? "" : "disabled"}>Install ${easy || ""} easy</button><button class="primary" data-act="full">Full upgrade and restart</button></div></div>
-  <div class="card pad"><h2>Critical security fixes</h2><p class="muted">${S.settings.auto_critical ? `Installed automatically. Next check ${when(S.next.critical)}, last check ${when(cs?.checked)}.` : "Automatic installation is off."}
+    <div class="row"><button data-act="check">Check now</button>${h.arch ? "" : `<button data-act="easy" ${easy ? "" : "disabled"}>Install ${easy || ""} easy</button>`}<button class="primary" data-act="full">Full upgrade and restart</button></div></div>
+  ${newsBox(y.news)}${y.problem ? `<div class="banner bad">pacman cannot plan the upgrade: ${esc(y.problem)}</div>` : ""}
+  <div class="card pad"><h2>Critical security fixes</h2><p class="muted">${h.arch ? `Arch has no way to install a single fix, so you get a message and use the full upgrade. Its list of known flaws is incomplete: upgrade regularly, also when nothing is marked critical. Last check ${when(cs?.checked)}.` : S.settings.auto_critical ? `Installed automatically. Next check ${when(S.next.critical)}, last check ${when(cs?.checked)}.` : "Automatic installation is off."}
     ${crit ? `<b class="err">${plural(crit, "waiting package")} ${crit === 1 ? "fixes" : "fix"} a critical flaw.</b>` : ""}</p>${(cs?.errors || []).map(e => `<div class="err">${esc(e)}</div>`).join("")}<button data-act="critical">Check critical fixes now</button></div>
   ${pk.length ? `<div class="card scroll"><table><thead><tr><th>Package</th><th>Change</th><th>When it installs</th></tr></thead><tbody>${pk.map(p => `<tr><td><b>${esc(p.name)}</b>${p.critical?.length ? `<div class="small"><span class="tag bad">Critical</span> ${cves(p.critical)}</div>` : p.security ? `<div class="small muted">Security update</div>` : ""}</td>
     <td class="mono">${esc(p.old || "new")} → ${esc(p.new)}</td><td>${p.reason ? esc(p.reason) : `<span class="good">Easy${S.settings.auto_easy ? ", automatic" : ""}</span>`}</td></tr>`).join("")}</tbody></table></div>` : ""}
-  ${y.stale_services.length ? `<div class="card pad"><h2>Services still using old libraries</h2><p class="muted">They pick up the new versions when they restart.</p><div class="mono">${y.stale_services.map(esc).join(", ")}</div></div>` : ""}`;
+  ${y.stale_services.length ? `<div class="card pad"><h2>Services still using old libraries</h2><p class="muted">They pick up the new versions when they restart.</p><div class="mono">${y.stale_services.map(esc).join(", ")}</div></div>` : ""}
+  ${y.pacnew?.length ? `<div class="card pad"><h2>Config files to merge</h2><p class="muted">pacman saved new defaults next to files you edited. Compare them, for example with pacdiff.</p><div class="mono">${y.pacnew.map(esc).join("<br>")}</div></div>` : ""}`;
 }
 const JOB = {held: "Restart held", done: "Done", failed: "Failed", running: "Running", queued: "Waiting", rebooting: "Restarting"};
 const KIND = {container: "Container", package: "Package", image: "Old image", server: "Server", setting: "Setting", other: "Earlier"};
@@ -100,6 +103,8 @@ const box = (k, label, hint) => `<label class="c"><input type="checkbox" name="$
 function vSettings() {
   const s = S.settings;
   return `<div class="head"><h1>Settings</h1></div>
+  <div class="card pad"><div class="phead flat"><div><h2>${s.paused ? "Upkeep is paused" : "Pause Upkeep"}</h2><p class="muted">${s.paused ? "Checks and messages continue, but nothing is downloaded, installed, deleted or restarted, not even critical fixes. After you resume, automatic updates start with the next scheduled check."
+    : "Checks and messages continue, but nothing is downloaded, installed, deleted or restarted, not even critical fixes. A container update that is already running is finished first."}</p></div><button data-act="pause" class="${s.paused ? "primary" : ""}">${s.paused ? "Resume" : "Pause"}</button></div></div>
   <div class="card"><div class="phead"><h2>Folders and compose files</h2><button data-act="add">Add folder or file</button></div>
   ${S.sources.map(x => `<div class="phead"><div><span class="mono">${esc(x.path)}</span><div class="small muted">${x.kind === "folder" ? `Folder, ${plural(x.depth, "level")} deep` : "Single file"}</div></div><div class="row"><button data-act="srules" data-id="${x.id}">Rules</button><button class="danger" data-act="delsrc" data-id="${x.id}">Remove</button></div></div>`).join("")}
   ${S.ignored.map(x => `<div class="phead"><div>${esc(x.name)}<div class="small muted">Ignored</div></div><button data-act="monitor" data-id="${x.id}">Monitor again</button></div>`).join("")}</div>
@@ -116,8 +121,8 @@ function vSettings() {
     ${box("rollback", "Roll back when an update fails", "Restores the compose file and the previous image. It cannot undo changes an app made to its database.")}
     ${box("prune_images", "Delete replaced images", "As soon as the new version works. Going back later means downloading the old one again. Volumes are never deleted.")}
     ${field("min_free_gb", "Keep free disk space (GB)", "Updates are skipped and you get a message when less is free.", s.min_free_gb, "number")}</div>
-  <div class="card pad"><h2>System packages</h2><br>${box("auto_easy", "Install easy upgrades automatically", "Only packages that need no reboot and restart no running service.")}
-    ${field("hold_packages", "Never treat as easy", "Package names separated by spaces. * matches anything.")}${box("snap_refresh", "Refresh snaps during a full upgrade", "Skipped if snap is not installed.")}</div>
+  <div class="card pad"><h2>System packages</h2><br>${S.host.arch ? `<p class="muted">Arch upgrades all packages together, so nothing is installed until you start a full upgrade. Hold packages with IgnorePkg in pacman.conf.</p>` : box("auto_easy", "Install easy upgrades automatically", "Only packages that need no reboot and restart no running service.")}
+    ${S.host.arch ? "" : field("hold_packages", "Never treat as easy", "Package names separated by spaces. * matches anything.")}${box("snap_refresh", "Refresh snaps during a full upgrade", "Skipped if snap is not installed.")}</div>
   <div class="card pad"><h2>Restart</h2><br>${field("restart_blockers", "Never interrupt these services", "The restart is held while one of them runs, or while packages are being installed. Separate names with spaces.")}</div>
   <div class="card pad"><h2>Telegram</h2><br>${box("telegram_enabled", "Send notifications", "Updates that need you, results, failures and required restarts.")}
     <div class="two"><label class="f"><span>Bot token</span><input name="telegram_token" type="password" autocomplete="new-password" placeholder="${s.telegram_token ? "Saved. Type to replace" : "From @BotFather"}"></label>${field("telegram_chat", "Chat ID", "")}</div><button type="button" data-act="tg">Send a test message</button> <span class="small muted">Save first.</span></div>
@@ -136,6 +141,7 @@ function render(force) {
   $("#host").textContent = S.host.hostname || "";
   const v = vulnerable();
   $("#banners").innerHTML = (S.host.root === false ? `<div class="banner bad">Upkeep is not running as root, so it cannot install anything.</div>` : "") +
+    (S.settings.paused ? `<div class="banner"><b>Paused.</b> Upkeep only checks, and changes nothing. <button data-act="pause">Resume</button></div>` : "") +
     (S.needrestart ? "" : `<div class="banner">needrestart is not installed, so running services can keep using old libraries after a security fix. Install it with <span class="mono">sudo apt install needrestart</span>.</div>`) +
     (S.held ? `<div class="banner"><b>Restart held.</b> ${S.held.why.map(esc).join("; ")}. <button data-act="restart">Restart…</button> <button data-act="dismiss">Don't restart</button></div>`
       : S.reboot ? `<div class="banner">Restart needed. ${esc(S.reboot)}. <button data-act="restart">Restart…</button></div>` : "") +
@@ -207,6 +213,7 @@ async function fullDialog() {
   const p = await api("full/preview"), r = ready(), m = images().filter(i => i.running && i.major);
   open(`<h2>Full upgrade and restart</h2><p>${esc(S.host.hostname)} will update ${plural(r.length, "container")}, upgrade all packages, clean up, then restart. Everything it hosts is offline during the restart.</p>
    ${inTheWay(p)}${p.blockers.length ? `<p class="muted">If that is still running at the end, the restart is held until you decide.</p>` : ""}
+   ${newsBox(p.news)}
    ${p.removals.length ? `<div class="banner bad">The upgrade removes: ${p.removals.map(esc).join(", ")}</div>` : ""}
    ${p.unused.length ? `<p class="muted">Cleanup removes ${plural(p.unused.length, "unused package")}: <span class="mono">${p.unused.map(esc).join(", ")}</span></p>` : ""}
    <p class="muted">It stops before touching packages if a container cannot be brought back. More packages may appear once the package lists are refreshed, but it stops if any new removal turns up.</p>
@@ -252,6 +259,7 @@ const ACT = {
   ignore: async id => { await api(`projects/${id}/ignore`, "POST", {}); toast("Ignored. You can bring it back in Settings"); load(true); },
   monitor: id => start(`projects/${id}/monitor`),
   delsrc: id => { const s = S.sources.find(x => x.id === id); open(`<h2>Remove ${esc(s.path)}</h2><p>Upkeep stops monitoring it and forgets its rules. Your files and containers are not touched.</p>${foot("Remove")}`, async () => { await api(`sources/${id}`, "DELETE"); dlg.close(); load(true); }); },
+  pause: async () => { const p = !S.settings.paused; await api("settings", "PUT", {paused: p}); toast(p ? "Paused" : "Resumed"); await load(true); },
   ntfy: async () => { await api("ntfy/test", "POST", {}); toast("Test message sent"); },
   ntfyforget: async () => { await api("settings", "PUT", {ntfy_token: ""}); toast("Token removed"); await load(true); },
   tg: async () => { await api("telegram/test", "POST", {}); toast("Test message sent"); },

@@ -1,4 +1,6 @@
-"""Debian and Ubuntu packages: what is pending, what is safe, and how to install it."""
+"""Packages and restarts: what is pending, what is safe, and how to install it.
+
+The package functions here are for Debian and Ubuntu. On Arch, arch.py replaces them (see the end)."""
 from __future__ import annotations
 import errno, fcntl, fnmatch, glob, hashlib, json, os, platform, re, shutil, time
 from .run import BASE_ENV, CommandError, capture, stream
@@ -131,6 +133,11 @@ def status(hold: list[str]) -> dict:
             "stale_services": stale_services()}
 
 
+def preview() -> dict:
+    pkgs, removals = simulate("dist-upgrade")
+    return {"packages": len(pkgs), "removals": removals, "unused": simulate("autoremove")[1], "news": []}
+
+
 def refresh(log):
     stream([*APT, "update"], log, env=APT_ENV, isolate=True)
 
@@ -207,6 +214,17 @@ def reboot():
     capture(["systemctl", "reboot"])
 
 
+def installing() -> bool:
+    try:
+        with open("/var/lib/dpkg/lock-frontend", "r+") as f:
+            fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError) as e:
+        return isinstance(e, BlockingIOError) or e.errno == errno.EACCES and os.geteuid() == 0
+    except OSError:
+        pass
+    return False
+
+
 def restart_blockers(services: list[str]) -> list[str]:
     """Work outside Upkeep that a restart would cut off."""
     out = []
@@ -219,14 +237,8 @@ def restart_blockers(services: list[str]) -> list[str]:
                     out.append(f"{kv['Id']} is running")
         except CommandError as e:
             out.append(f"Could not check services: {e}")  # when unsure, do not restart
-    try:
-        with open("/var/lib/dpkg/lock-frontend", "r+") as f:
-            fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except (BlockingIOError, PermissionError) as e:
-        if isinstance(e, BlockingIOError) or e.errno == errno.EACCES and os.geteuid() == 0:
-            out.append("packages are being installed")
-    except OSError:
-        pass
+    if installing():
+        out.append("packages are being installed")
     try:
         login1 = ["org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager"]
         for what, who, why, mode, *_ in json.loads(capture(["busctl", "call", "--json=short", *login1, "ListInhibitors"]))["data"][0]:
@@ -268,4 +280,17 @@ def host_info() -> dict:
     d = shutil.disk_usage("/")
     return {"hostname": platform.node(), "os": rel.get("PRETTY_NAME", "Linux"), "kernel": platform.release(),
             "uptime": uptime(), "disk_free": d.free, "disk_total": d.total,
-            "root": os.geteuid() == 0}
+            "root": os.geteuid() == 0, "arch": ARCH}
+
+
+def is_arch() -> bool:
+    try:
+        return platform.freedesktop_os_release().get("ID") == "arch"
+    except OSError:
+        return False
+
+
+ARCH = is_arch()
+if ARCH:
+    from .arch import (fingerprint, full_upgrade, install_critical, install_easy, installed, installing,  # noqa: F811
+                       preview, reboot_required, refresh, stale_services, status)

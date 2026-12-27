@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from . import composefile as cf, ntfy, system, telegram
 from .access import AccessGuard
 from .db import DB, DEFAULTS
-from .engine import Busy, Engine, next_run
+from .engine import Busy, Engine, Paused, next_run
 from .run import CommandError
 from .security import EXPOSED
 
@@ -89,6 +89,7 @@ class Settings(Body):
     telegram_enabled: bool | None = None
     telegram_token: str | None = Field(None, pattern=r"^(\d+:[\w-]+)?$")
     telegram_chat: str | None = Field(None, pattern=r"^(-?\d+|@\w+)?$")
+    paused: bool | None = None
     ntfy_enabled: bool | None = None
     ntfy_server: str | None = Field(None, max_length=300, pattern=r"^(https?://[\w.-]+(:\d+)?/?)?$")
     ntfy_topic: str | None = Field(None, pattern=r"^[\w-]{0,64}$")
@@ -140,6 +141,7 @@ def create_app(data: Path, background: bool = True, team: str = "", aud: str = "
     app.state.engine, app.state.db = eng, db
     app.add_middleware(AccessGuard, team=team, aud=aud, keys=keys)
 
+    @app.exception_handler(Paused)
     @app.exception_handler(Busy)
     async def busy(_, e):
         return JSONResponse({"detail": str(e)}, 409)
@@ -202,7 +204,7 @@ def create_app(data: Path, background: bool = True, team: str = "", aud: str = "
                 "ignored": db.all("SELECT id, name, main_file FROM projects WHERE enabled=0 ORDER BY name"),
                 "projects": list(projects.values()), "system": sys_, "reboot": system.reboot_required(), "host": host,
                 "jobs": jobs, "critical": db.get("critical_status"), "protected": bool(team and aud),
-                "held": db.get("held_restart"), "needrestart": system.has_needrestart(), "old_images": db.get("old_image_space"),
+                "held": db.get("held_restart"), "needrestart": system.ARCH or system.has_needrestart(), "old_images": db.get("old_image_space"),
                 "next": {"containers": next_run(settings["check_cron"], now),
                          "system": next_run(settings["system_cron"] or settings["check_cron"], now),
                          "critical": next_run(settings["critical_cron"], now) if settings["auto_critical"] else None}}
@@ -252,11 +254,10 @@ def create_app(data: Path, background: bool = True, team: str = "", aud: str = "
     @app.get("/api/full/preview")
     def preview():
         try:
-            pkgs, removals = system.simulate("dist-upgrade")
-            _, unused = system.simulate("autoremove")
+            plan = system.preview()
         except CommandError as e:
             raise HTTPException(503, f"Could not read the package state: {e}") from e
-        return {"packages": len(pkgs), "removals": removals, "unused": unused, **restart_check()}
+        return {**plan, **restart_check()}
 
     @app.get("/api/restart/check")
     def restart_check():

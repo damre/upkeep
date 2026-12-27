@@ -75,3 +75,7 @@ def test_ntfy(c, monkeypatch):
     put(ntfy_token=""); test(); assert got[-1][1]["headers"] == {}
     for r, word in ((httpx.Response(403, json={"error": "forbidden"}), "forbidden"), (httpx.Response(301), "redirects"), (httpx.Response(200, text="<html>"), "not like"), (httpx.Response(502, json=[]), "502")):
         reply[0] = r; x = test(); assert x.status_code == 422 and word in x.text
+def test_pause(c):
+    assert c.put("/api/settings", json={"paused": True}).status_code == 200 and c.get("/api/state").json()["settings"]["paused"]
+    r = c.post("/api/cleanup"); assert r.status_code == 409 and "paused" in r.text and c.post("/api/critical").status_code == 200
+    assert any(x["item"] == "settings: paused" for j in c.get("/api/activity?only=changes").json()["jobs"] for x in j["changes"])

@@ -18,6 +18,10 @@ logger = logging.getLogger("upkeep")
 EXCLUSIVE = "kind IN ('full','restart') AND status IN ('queued','running','rebooting')"
 
 
+class Paused(CommandError):
+    """Upkeep is paused: look, but change nothing."""
+
+
 class Busy(Exception):
     pass
 
@@ -400,6 +404,14 @@ class Engine:
         tried = self.db.get("critical_failed", [])
         pkgs = [p for p in (status or {}).get("packages", []) if p.get("critical")
                 and f"{p['name']}={p['new']}" not in tried]
+        waiting = []
+        if pkgs and system.ARCH:  # nothing can be installed by itself there
+            waiting = [f"{p['name']} {p['new']}: {', '.join(f['id'] for f in p['critical'][:4])}. Needs the full upgrade" for p in pkgs]
+            pkgs = []
+        paused = self.db.get("paused")
+        if paused:
+            waiting += [f"{p['name']} {p['new']}: {', '.join(f['id'] for f in p['critical'][:4])}. Not installed because Upkeep is paused" for p in pkgs]
+            pkgs = []
         if pkgs:
             ids = sorted({f["id"] for p in pkgs for f in p["critical"]})
             names = [p["name"] for p in pkgs]
@@ -419,6 +431,11 @@ class Engine:
                 self.db.set("critical_failed", (tried + [f"{p['name']}={p['new']}" for p in pkgs])[-200:])
                 bad.append(f"Critical fix failed for {', '.join(names)}: {e}")
         picks, blocked = self.picks_critical()
+        blocked += waiting
+        if paused:
+            blocked += [f"{i['project']['name']}/{i['service']}: {', '.join(f['id'] for f in i['security']['findings'][:4])}. "
+                        "Not installed because Upkeep is paused" for i in self.images() if i["id"] in picks]
+            picks = {}
         if picks:
             done, failed, _ = self.upgrade(picks, log)
             news += ["Critical container fixes installed:\n" + "\n".join(done)] * bool(done)
@@ -473,14 +490,22 @@ class Engine:
         return ("failed" if bad or errors else "done"), text
 
     # ---- container upgrades --------------------------------------------------------
+    def ensure_active(self):
+        if self.db.get("paused"):
+            raise Paused("Upkeep is paused. Resume it in Settings first")
+
     def upgrade(self, picks: dict[int, dict], log) -> tuple[list[str], list[str], bool]:
         """Apply targets grouped by project. Returns (done, failed, everything still healthy)."""
+        self.ensure_active()
         done, failed, intact = [], [], True
         groups: dict[int, list[dict]] = {}
         for i in self.images():
             if i["id"] in picks and i["project"]["enabled"]:
                 groups.setdefault(i["project_id"], []).append(i)
         for imgs in groups.values():
+            if self.db.get("paused"):  # paused halfway: finish the project being updated, start no other
+                log("Paused, so the remaining projects are left as they are")
+                break
             p = imgs[0]["project"]
             log(f"--- {p['name']}")
             names = [f"{p['name']}/{i['service']}" for i in imgs]
@@ -535,6 +560,8 @@ class Engine:
     def clean_old(self, log, force: bool = False):
         """Delete exactly the images Upkeep replaced. Any still in use are tried again next time."""
         old = self.db.get("old_images", [])
+        if self.db.get("paused"):
+            return
         if not old or not (force or self.db.get("prune_images")):
             return
         try:
@@ -560,6 +587,7 @@ class Engine:
         return v
 
     def job_cleanup(self, log, jid):
+        self.ensure_active()
         before = self.measure_old()
         self.clean_old(log, force=True)
         loose = {i["Id"]: i.get("Size", 0) for i in docker.untagged_images()}
@@ -691,6 +719,8 @@ class Engine:
             raise Busy("A full upgrade or restart is in progress. Try again when it has finished")
 
     def enqueue(self, kind: str, title: str, trigger: str = "manual", **params) -> int:
+        if kind not in ("check", "critical"):
+            self.ensure_active()
         with self.queue_lock:
             self.ensure_idle()
             jid = self.db.run("INSERT INTO jobs(kind,title,trigger,params,status,created) VALUES(?,?,?,?,'queued',?)",
@@ -732,7 +762,7 @@ class Engine:
             try:
                 only = set(ids) if ids is not None else None
                 out.append(self.check(log, only))
-                if auto and self.db.get("auto_containers"):
+                if auto and self.db.get("auto_containers") and not self.db.get("paused"):
                     picks = self.picks_auto(only if only is not None else {i["id"] for i in self.images()})
                     if picks:
                         done, failed, _ = self.upgrade(picks, log)
@@ -750,7 +780,7 @@ class Engine:
         if packages:
             try:
                 s = self.check_system(log)
-                if auto and self.db.get("auto_easy") and not self.low_disk():
+                if auto and self.db.get("auto_easy") and not self.db.get("paused") and not self.low_disk():
                     with self.package_changes():
                         names = system.install_easy(s, log)
                     if names:
@@ -792,6 +822,7 @@ class Engine:
         if low := self.low_disk():
             raise CommandError(low)
         status = self.check_system(log)
+        self.ensure_active()
         with self.package_changes():
             names = system.install_easy(status, log)
         self.read_system()
@@ -810,6 +841,7 @@ class Engine:
             raise CommandError("Stopped before the system upgrade because a container is still broken: " + "; ".join(failed))
         log("Step 2 of 3: system packages")
         system.refresh(log)
+        self.ensure_active()
         with self.package_changes():
             system.full_upgrade(list(removals), self.db.get("snap_refresh"), log)
         self.read_system()
@@ -830,6 +862,7 @@ class Engine:
         self.notify("The server was told to restart but did not")
 
     def _restart(self, log, jid: int, summary: str, force: bool = False) -> tuple[str, str]:
+        self.ensure_active()
         why = system.restart_blockers(self.db.get("restart_blockers").split())
         if why and not force:
             text = "Restart held because " + "; ".join(why)
@@ -938,6 +971,9 @@ class Engine:
                     self.await_reboot(jid)
                 except Exception:
                     logger.exception("Job %s crashed", jid)
+                if not os.path.exists(os.__file__):  # the upgrade replaced Python itself
+                    logger.warning("Python was upgraded, starting again")
+                    os._exit(1)  # systemd restarts the service, and start.sh rebuilds the environment
 
         def clock():
             while True:

@@ -1,20 +1,21 @@
 # Upkeep
 
-A small dashboard that keeps a Debian or Ubuntu server and its Docker Compose projects up to date.
+A small dashboard that keeps a Debian, Ubuntu or Arch server and its Docker Compose projects up to date.
 
 - **Containers:** finds running Compose services, checks their registries and updates them within the rules you set. It edits the version in the compose file (or `.env`) when needed and leaves the rest of the file alone.
-- **System packages:** installs "easy" upgrades automatically: no reboot, no restart of a running service. The rest waits for a button.
+- **System packages:** installs "easy" upgrades automatically: no reboot, no restart of a running service. The rest waits for a button. [Arch](#arch) works differently.
 - **Critical security fixes:** a light check every 3 hours that can install them right away, whatever the other rules say.
 - **Full upgrade and restart:** containers, then packages, then cleanup, then a reboot. After the reboot it checks that every container came back.
 - **Rollback:** an update that does not start, or fails its health check, is undone.
 - **Telegram and ntfy messages** for updates, failures and anything that needs you.
 - **History** of every change, with old and new versions.
+- **Pause button:** keeps checking, but changes nothing until you resume.
 
 Python, FastAPI and SQLite. No build step and no JavaScript dependencies.
 
 ## Install
 
-Needs Debian 12+ or Ubuntu 24.04+, and Docker with the compose plugin. The installer adds `needrestart` if it is missing, so that services restart after a library fix.
+Needs Debian 12+, Ubuntu 24.04+ or Arch, and Docker with the compose plugin (on Arch: `pacman -Syu python docker docker-compose`). On Debian and Ubuntu the installer adds `needrestart` if it is missing, so that services restart after a library fix.
 
 ```bash
 git clone git@github.com:damre/upkeep.git && cd upkeep
@@ -54,6 +55,10 @@ All schedules use cron format and the server's time zone.
 | Critical security fixes | every 3 hours, at a quarter past |
 
 System packages can have their own schedule, and so can each folder, project and image. Automatic updates are installed right after the check, and there are separate switches to turn them off for containers, easy packages and critical fixes.
+
+## Pausing
+
+**Pause** in Settings stops every change, automatic or by button: nothing is downloaded, installed, deleted or restarted, **not even critical security fixes**. Checks and messages continue, and you still hear about critical flaws. A container update that is already running is finished first, and so is a package installation. After you resume, automatic updates start with the next scheduled check.
 
 ## Rules
 
@@ -100,7 +105,20 @@ These installs ignore rules, waiting times and the automatic-update switches. Th
 
 Limits: container detection relies on advisories the project publishes on GitHub, and on the image saying which version it is. Flaws in an image's base system are not checked. The Rules window of each image shows what is being compared.
 
-**What leaves the server:** package names and versions go to OSV.dev, project names to GitHub's API, and image names to their registries. The CISA list is a plain download. If you turn on Telegram or ntfy, the messages contain the server's name and what was updated.
+**What leaves the server:** package names and versions go to OSV.dev (not on Arch, where the whole tracker and the news are downloaded), project names to GitHub's API, and image names to their registries. The CISA list is a plain download. If you turn on Telegram or ntfy, the messages contain the server's name and what was updated.
+
+## Arch
+
+Containers work the same as elsewhere. Packages do not, because Arch does not support upgrading some packages and not others:
+
+- **Nothing is installed automatically**, including critical fixes. You get a message, and use **Full upgrade and restart**.
+- Before the upgrade you see which packages it replaces, and the news from archlinux.org since your last one. Some upgrades need manual steps, so read it.
+- Checks use a separate copy of the package lists, so they never leave the system half refreshed.
+- The upgrade installs the keyring first, then everything else, and trims the package cache if `pacman-contrib` is installed. If pacman has a question that is not safe to answer with its default, it stops.
+- Upkeep lists `.pacnew` files to merge and services that still use old libraries. It does not remove orphans or update AUR packages.
+- **The list of known flaws is far from complete.** Arch's own security tracker is only partly kept up to date. Upkeep adds the advisories of projects such as Docker, but upgrade regularly whether or not something is marked critical.
+
+Derivatives such as Manjaro are not supported. When an upgrade brings a new Python version, Upkeep rebuilds its own environment the next time it starts, which needs internet access.
 
 ## Notifications
 
@@ -129,7 +147,7 @@ Every action is kept with its log, except critical checks that found nothing. **
 - Programs installed by hand or built from a git checkout
 - Apps with their own updater, such as Sonarr or Radarr in `/opt`
 - Containers started with `docker run` instead of Compose
-- Arch and other distributions without `apt`
+- AUR packages, and distributions other than Debian, Ubuntu and Arch
 
 ## Uninstall
 
