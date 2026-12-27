@@ -134,12 +134,12 @@ Every action is kept with its log, except critical checks that found nothing. **
 ## Uninstall
 
 ```bash
-sudo systemctl disable --now upkeep
-sudo rm -rf /opt/upkeep /etc/systemd/system/upkeep.service /etc/needrestart/conf.d/upkeep.conf
-sudo systemctl daemon-reload
+sudo ./uninstall.sh
 ```
 
-Settings and history stay in `/etc/upkeep` and `/var/lib/upkeep` until you delete them too.
+This keeps your settings and history, so installing again picks up where you left off. Add `--purge` to delete those too, including saved tokens and the backups of edited compose files. It stops if an update is running. Containers, compose files, packages and `needrestart` are left alone.
+
+If you set up a tunnel, remove its route and DNS record first, then the Access application, so that the address is never open without a login.
 
 ## Development
 
