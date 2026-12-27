@@ -42,6 +42,8 @@ class Engine:
         self.sync_lock = threading.Lock()
         self.queue_lock = threading.Lock()
         self.settle = 10.0
+        self.full_seen: float | None = None
+        self.clear_wait, self.clear_poll = 7200.0, 30.0
         self.job: int | None = None  # the job being run, which changes are recorded against
         self.make_registry = Registry
         self.security = Security(db)
@@ -828,11 +830,19 @@ class Engine:
         self.read_system()
         return "done", f"{len(names)} packages installed" if names else "No easy packages to install"
 
-    def job_full(self, log, jid, reboot=True, removals=()):
-        """Packages only. Containers have their own page, rules and buttons."""
+    def job_full(self, log, jid, reboot=True, removals=(), auto=False):
+        """Packages only. Containers have their own page, rules and buttons.
+
+        auto: on a schedule. Nothing may be removed that is still in use, and it restarts only if needed.
+        """
         self.db.set("held_restart", None)
+        if auto and (why := self.wait_until_clear(log)):
+            text = "Scheduled full upgrade skipped because " + "; ".join(why)
+            self.notify(f"{text}. It tries again next time")
+            return "held", text
         if low := self.low_disk():
             raise CommandError(low)
+        self.ensure_active()
         log("Upgrading system packages")
         system.refresh(log)
         self.ensure_active()
@@ -840,11 +850,45 @@ class Engine:
             system.full_upgrade(list(removals), self.db.get("snap_refresh"), log)
         self.read_system()
         summary = "Packages upgraded"
+        if auto:
+            n = self.db.one("SELECT COUNT(*) n FROM changes WHERE job_id=? AND kind='package'", jid)["n"]
+            summary = f"Scheduled full upgrade: {n} package{'s' * (n != 1)} changed" if n else "Scheduled full upgrade: nothing to upgrade"
+            why = self.restart_reason(n)
+            if not why:
+                if n:
+                    self.notify(f"{summary}. No restart needed")
+                return "done", f"{summary}. No restart needed"
+            log(f"Restart needed: {why}")
+            summary += f". Restart needed: {why}"
+            self.wait_until_clear(log)  # a backup may have started meanwhile. If it never ends, the restart is held
         if not reboot:
             self.notify(f"Full upgrade finished. {summary}")
             return "done", summary
         log("Restarting the server")
         return self._restart(log, jid, summary)
+
+    def wait_until_clear(self, log) -> list[str]:
+        """Give backups and other listed work time to finish. Returns what is still running at the end."""
+        end, said = time.time() + self.clear_wait, None
+        while why := system.restart_blockers(self.db.get("restart_blockers").split()):
+            if time.time() >= end or self.db.get("paused"):
+                return why
+            if why != said:
+                log("Waiting because " + "; ".join(why))
+                said = why
+            time.sleep(self.clear_poll)
+        return []
+
+    def restart_reason(self, changed: int) -> str | None:
+        if self.db.get("full_always_restart"):
+            return "you chose to always restart"
+        if why := system.reboot_required():
+            return why
+        if stale := system.stale_services():
+            return f"{len(stale)} services still use old libraries"
+        if changed and not system.ARCH and not system.has_needrestart():
+            return "without needrestart, services using old libraries cannot be found"
+        return None
 
     def await_reboot(self, jid: int, wait: float = 900):
         """Start nothing while the server shuts down. Carry on only if it never does."""
@@ -924,6 +968,8 @@ class Engine:
             return  # still due afterwards
         if self.db.one("SELECT 1 FROM jobs WHERE trigger='schedule' AND status IN ('queued','running')"):
             return
+        if self.tick_full(now):
+            return
         last = self.db.get("critical_last_sched")
         if last is None or not self.db.get("auto_critical"):
             self.db.set("critical_last_sched", now)
@@ -945,6 +991,23 @@ class Engine:
         if sys_due:
             self.db.set("system_last_sched", now)
         self.enqueue("check", "Scheduled check", "schedule", ids=due, containers=bool(due), packages=sys_due, auto=True)
+
+    def tick_full(self, now: float) -> bool:
+        """Start the scheduled full upgrade. The last look is only kept in memory, and a late run is dropped,
+        so that a server that was off at the time never restarts at an unexpected hour."""
+        last, self.full_seen = self.full_seen or now, now
+        if not self.db.get("auto_full") or (due := next_run(self.db.get("full_cron"), last)) > now:
+            return False
+        if now - due > 3600:
+            self.notify("Scheduled full upgrade skipped because another job ran for too long. It tries again next time")
+        elif self.db.get("paused"):
+            self.notify("Scheduled full upgrade skipped because Upkeep is paused")
+        elif system.ARCH:
+            self.notify("Time for your scheduled full upgrade. Read the Arch news, then start it on the System page")
+        else:
+            self.enqueue("full", "Scheduled full upgrade", "schedule", auto=True)
+            return True
+        return False
 
     def forget_old(self):
         """Checks are kept for 90 days, anything that changed the system for two years."""

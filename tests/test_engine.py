@@ -238,3 +238,32 @@ def test_pause_checks_but_changes_nothing(world, monkeypatch):
 def test_resume_updates_on_next_run(world):
     w = world; setup(w); w.release("me/app:1.0.1", "a1"); w.e.db.set("paused", True); job(w, "check", packages=False, auto=True); assert w.img("app")["targets"]
     w.e.db.set("paused", False); job(w, "check", packages=False, auto=True); assert not w.img("app")["targets"]
+
+def test_scheduled_full_upgrade(world, monkeypatch):
+    w = world; e, db = w.e, w.e.db; steps = []; db.set("auto_critical", False); db.set("check_cron", "0 0 1 1 *"); why = [None]; vers = [{"a": "1"}]
+    for n in ("refresh", "reboot"): monkeypatch.setattr(system, n, lambda *a, n=n: steps.append(n))
+    monkeypatch.setattr(system, "full_upgrade", lambda removals, snaps, log: steps.append(("up", removals)))
+    monkeypatch.setattr(system, "installed", lambda: vers.pop(0) if len(vers) > 1 else vers[0]); monkeypatch.setattr(system, "stale_services", lambda: []); monkeypatch.setattr(system, "has_needrestart", lambda: True)
+    monkeypatch.setattr(system, "reboot_required", lambda: why[0]); e.read_system = lambda: None; monkeypatch.setattr(system, "ARCH", False)
+    sun = time.mktime((2026, 12, 27, 3, 0, 0, 0, 0, -1)); q = lambda: db.all("SELECT * FROM jobs WHERE kind='full' AND trigger='schedule'")
+    def pass_time(late=10): e.full_seen = None; e.tick(sun - 60); e.tick(sun + late)
+    pass_time(); assert not q()  # off by default
+    db.set("auto_full", True); e.tick(sun + 7200); assert not q()  # switching it on does not catch up
+    pass_time(late=2 * 86400); assert not q() and "skipped" in w.sent[-1]
+    e.full_seen = None; e.tick(sun + 600); assert not q()  # Upkeep was not running at 03:00
+    db.set("paused", True); pass_time(); assert not q() and "paused" in w.sent[-1]; db.set("paused", False)
+    pass_time(); j = q()[0]; w.sent.clear(); e.run_job(j["id"]); assert steps == ["refresh", ("up", [])] and not w.sent and "No restart needed" in q()[0]["summary"]
+    e.tick(sun + 40); assert len(q()) == 1
+    vers[:] = [{"a": "1"}, {"a": "2"}]; e.run_job(e.enqueue("full", "f", auto=True)); assert "1 package changed. No restart needed" in w.sent[-1] and "reboot" not in steps
+    n, real = [0], system.restart_blockers; e.clear_poll = .01  # a backup that ends after a while, once before the upgrade and once before the restart
+    def backup(s): n[0] += 1; return ["restic is running"] if n[0] in (1, 2, 4, 5) else []
+    monkeypatch.setattr(system, "restart_blockers", backup); why[0] = "Kernel 8"; steps.clear(); i = e.enqueue("full", "f", auto=True); e.run_job(i); monkeypatch.setattr(system, "restart_blockers", real); why[0] = None
+    assert steps == ["refresh", ("up", []), "reboot"] and n[0] == 7 and len(db.all("SELECT 1 FROM job_log WHERE job_id=? AND line LIKE 'Waiting because%'", i)) == 2; db.update("jobs", i, status="done")
+    e.clear_wait = 0; w.blockers = ["restic is running"]; steps.clear(); e.run_job(e.enqueue("full", "f", auto=True)); assert steps == [] and "restic" in w.sent[-1]; w.blockers = []
+    monkeypatch.setattr(system, "ARCH", True); pass_time(); assert len(q()) == 1 and "Arch news" in w.sent[-1]; monkeypatch.setattr(system, "ARCH", False)
+    why[0] = "Kernel 9"; i = e.enqueue("full", "f", auto=True); e.run_job(i); x = db.one("SELECT * FROM jobs WHERE id=?", i); assert steps[-1] == "reboot" and x["status"] == "rebooting" and "Kernel 9" in w.sent[-1]
+
+def test_restart_reasons(world, monkeypatch):
+    w = world; r = w.e.restart_reason; m = monkeypatch.setattr; m(system, "ARCH", False); m(system, "reboot_required", lambda: None); m(system, "stale_services", lambda: []); m(system, "has_needrestart", lambda: True)
+    assert r(3) is None; m(system, "has_needrestart", lambda: False); assert r(3) and not r(0)
+    m(system, "stale_services", lambda: ["ssh"]); assert "old libraries" in r(0); m(system, "stale_services", lambda: []); w.e.db.set("full_always_restart", True); assert r(0)

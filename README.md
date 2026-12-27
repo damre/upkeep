@@ -53,6 +53,7 @@ All schedules use cron format and the server's time zone.
 |---|---|
 | Containers and packages | 04:30 every day |
 | Critical security fixes | every 3 hours, at a quarter past |
+| Full upgrade | off. Sunday at 03:00 once switched on |
 
 System packages can have their own schedule, and so can each folder, project and image. Automatic updates are installed right after the check, and there are separate switches to turn them off for containers, easy packages and critical fixes.
 
@@ -91,7 +92,18 @@ A full upgrade runs `apt-get dist-upgrade`, removes unused packages, clears the 
 
 ## Restarting
 
-Only you can start a restart. It is held, and you get a message, while a listed service is running (such as a backup), packages are being installed, or a program has asked systemd to prevent it. **Restart anyway** overrides that. Open SSH sessions are shown as a warning and do not hold it. No other action can start during a full upgrade or restart.
+Upkeep only restarts the server when you ask for it, or during a [scheduled full upgrade](#scheduled-full-upgrade) if you switch that on. A restart is held, and you get a message, while a listed service is running (such as a backup), packages are being installed, or a program has asked systemd to prevent it. **Restart anyway** overrides that. Open SSH sessions are shown as a warning and do not hold it. No other action can start during a full upgrade or restart.
+
+### Scheduled full upgrade
+
+Off by default. It upgrades all packages like the button does, and then restarts only for a new kernel or when services still use old libraries, unless you choose **Restart every time**. You get a message before the restart, and another once the containers are back.
+
+- If something on the list above is running, such as a backup, it waits up to two hours, both before upgrading and before restarting. After that it skips the upgrade or holds the restart, and tells you.
+- It is skipped while Upkeep is paused, and stops if the upgrade would remove a package that is still in use.
+- If the server was off at the scheduled time, that run is dropped, so it never restarts at an unexpected hour.
+- On Arch it only sends a reminder.
+
+**If the server does not come back, Upkeep cannot tell you.** Choose a time when someone can reach the machine, and let an outside service watch one of your addresses.
 
 ## What counts as critical
 
@@ -101,7 +113,7 @@ The installed version is affected, the new one is not, and the flaw is one of:
 - on CISA's list of vulnerabilities known to be exploited
 - rated high (CVSS 7 or more) on a system in your **exposed** list, such as nginx, SSH, OpenSSL or Docker. A kernel on that list counts whenever it comes from the distro's security archive or fixes one of its advisories.
 
-These installs ignore rules, waiting times and the automatic-update switches. They respect locks, never cross a major version, and **never restart the server**: a kernel fix is installed, and you are told that it is not active until you restart. Other services may restart, and a Docker Engine fix can restart containers.
+These installs ignore rules, waiting times and the automatic-update switches. They respect locks, never cross a major version, and **never restart the server themselves**: a kernel fix is installed, and you are told that it is not active until you restart. Other services may restart, and a Docker Engine fix can restart containers.
 
 Limits: container detection relies on advisories the project publishes on GitHub, and on the image saying which version it is. Flaws in an image's base system are not checked. The Rules window of each image shows what is being compared.
 

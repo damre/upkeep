@@ -81,3 +81,8 @@ def test_pause(c):
     assert c.put("/api/settings", json={"paused": True}).status_code == 200 and c.get("/api/state").json()["settings"]["paused"]
     r = c.post("/api/cleanup"); assert r.status_code == 409 and "paused" in r.text and c.post("/api/critical").status_code == 200
     assert any(x["item"] == "settings: paused" for j in c.get("/api/activity?only=changes").json()["jobs"] for x in j["changes"])
+def test_full_schedule_settings(c):
+    s = c.get("/api/state").json(); assert s["settings"]["auto_full"] is False and s["settings"]["full_cron"] == "0 3 * * 0" and s["next"]["full"] is None
+    put = lambda v: c.put("/api/settings", json={"full_cron": v}).status_code
+    assert [put(v) for v in ("* * * * *", "0 3,15 * * 0", "0 */12 * * *", "", "x", "0 3 31 2 *")] == [422] * 6 and [put(v) for v in ("0 3 * * *", "30 4 1 * *", "0 3 * * 0")] == [200] * 3
+    c.put("/api/settings", json={"auto_full": True}); assert time.localtime(c.get("/api/state").json()["next"]["full"])[3:7] == (3, 0, 0, 6)

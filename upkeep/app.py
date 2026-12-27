@@ -1,6 +1,7 @@
 from __future__ import annotations
 import hashlib, json, logging, os, re, time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 from croniter import croniter
@@ -23,6 +24,15 @@ Lock = Literal["none", "major", "minor", "full"]
 def check_cron(v):
     if v and (len(v.split()) != 5 or not croniter.is_valid(v)):
         raise ValueError("Use five cron fields, for example 30 4 * * *")
+    return v
+
+
+def check_full_cron(v):
+    """At most once a day: this can restart the server."""
+    runs = croniter(check_cron(v), datetime(2026, 1, 1))
+    times = [runs.get_next(float) for _ in range(60)]
+    if any(b - a < 86400 for a, b in zip(times, times[1:])):
+        raise ValueError("The full upgrade can run once a day at most, for example 0 3 * * 0")
     return v
 
 
@@ -90,10 +100,21 @@ class Settings(Body):
     telegram_token: str | None = Field(None, pattern=r"^(\d+:[\w-]+)?$")
     telegram_chat: str | None = Field(None, pattern=r"^(-?\d+|@\w+)?$")
     paused: bool | None = None
+    auto_full: bool | None = None
+    full_cron: str | None = None
+    full_always_restart: bool | None = None
     ntfy_enabled: bool | None = None
     ntfy_server: str | None = Field(None, max_length=300, pattern=r"^(https?://[\w.-]+(:\d+)?/?)?$")
     ntfy_topic: str | None = Field(None, pattern=r"^[\w-]{0,64}$")
     ntfy_token: str | None = Field(None, max_length=200, pattern=r"^[\w-]*$")
+
+    @field_validator("full_cron")
+    @classmethod
+    def _full_cron(cls, v):
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("A schedule is required")
+        return check_full_cron(v)
 
     @field_validator("check_cron", "system_cron", "critical_cron")
     @classmethod
@@ -206,7 +227,8 @@ def create_app(data: Path, background: bool = True, team: str = "", aud: str = "
                 "held": db.get("held_restart"), "needrestart": system.ARCH or system.has_needrestart(), "old_images": db.get("old_image_space"),
                 "next": {"containers": next_run(settings["check_cron"], now),
                          "system": next_run(settings["system_cron"] or settings["check_cron"], now),
-                         "critical": next_run(settings["critical_cron"], now) if settings["auto_critical"] else None}}
+                         "critical": next_run(settings["critical_cron"], now) if settings["auto_critical"] else None,
+                         "full": next_run(settings["full_cron"], now) if settings["auto_full"] else None}}
 
     @app.get("/api/activity")
     def activity(only: Literal["all", "changes", "cleanups", "failed"] = "all",
