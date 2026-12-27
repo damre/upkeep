@@ -2,6 +2,11 @@
 
 A small dashboard that keeps a Debian, Ubuntu or Arch server and its Docker Compose projects up to date.
 
+> [!WARNING]
+> **Upkeep has no login of its own, by design, and it runs as root.** Anyone who can open the dashboard can control the server.
+>
+> Never put it directly on the internet or your local network, for example with port forwarding or a plain reverse proxy. For remote access, use a **Cloudflare Tunnel together with Cloudflare Access**: the tunnel alone does not ask anyone to log in. See [Access](#access).
+
 - **Containers:** finds running Compose services, checks their registries and updates them within the rules you set. It edits the version in the compose file (or `.env`) when needed and leaves the rest of the file alone.
 - **System packages:** installs "easy" upgrades automatically: no reboot, no restart of a running service. The rest waits for a button. [Arch](#arch) works differently.
 - **Critical security fixes:** a light check every 3 hours that can install them right away, whatever the other rules say.
