@@ -6,6 +6,9 @@ A small dashboard that keeps a Debian or Ubuntu server and its Docker Compose pr
 - **System packages:** installs "easy" upgrades automatically: no reboot, no restart of a running service. The rest waits for a button.
 - **Critical security fixes:** a light check every 3 hours that can install them right away, whatever the other rules say.
 - **Full upgrade and restart:** containers, then packages, then cleanup, then a reboot. After the reboot it checks that every container came back.
+- **Rollback:** an update that does not start, or fails its health check, is undone.
+- **Telegram messages** for updates, failures and anything that needs you.
+- **History** of every change, with old and new versions.
 
 Python, FastAPI and SQLite. No build step and no JavaScript dependencies.
 
@@ -32,6 +35,26 @@ Upkeep has no login and can act as root. It therefore **refuses every tunnelled 
 
 Until step 2 is done, any program running on the server itself can reach the dashboard. Afterwards those need a token too.
 
+## Adding projects
+
+Add a folder, which is scanned for compose files up to five levels deep, or a single compose file. You can add as many as you like. Upkeep also lists running Compose projects it does not monitor yet, and you can ignore any project it finds.
+
+- Projects started with several compose files are updated with the same files.
+- Only running services are updated. Stopped ones are listed but left alone.
+- Images built on the server are not updated.
+- Private registries work with logins stored by `docker login`, for the owner of the project folder or for root. Credential helpers are not supported.
+
+## Schedule
+
+All schedules use cron format and the server's time zone.
+
+| What | Default |
+|---|---|
+| Containers and packages | 04:30 every day |
+| Critical security fixes | every 3 hours, at a quarter past |
+
+System packages can have their own schedule, and so can each folder, project and image. Automatic updates are installed right after the check, and there are separate switches to turn them off for containers, easy packages and critical fixes.
+
 ## Rules
 
 Each setting can be global, or set per folder, project or image. The most specific one wins.
@@ -49,11 +72,17 @@ A **lock** is a hard limit that applies to the buttons too: stay on this major v
 
 Tags such as `latest` have no version, so Upkeep compares the version labels inside the images. If those do not help, it looks for the numbered tag that is the same image. If that fails too, it is a "new build", which only **Everything except major** and **Always** install by themselves. An unknown version could still turn out to be a major one.
 
-There are also a waiting time in days, a schedule in cron format, and a filter for tags. The first check of a new folder only looks; automatic updates start with the next scheduled check.
+There are also a waiting time in days, counted from when Upkeep first sees a version, and a filter for tags. The first check of a new folder only looks; automatic updates start with the next scheduled check.
 
 If an updated container does not stay up, or fails a health check it passed before, Upkeep restores the compose file and the old image, and does not try that version again by itself. **A rollback cannot undo changes an app made to its database**, so keep backups. Copies of edited files are in `/var/lib/upkeep/backups`.
 
-The replaced image is deleted as soon as the new version works, unless a container still uses it or it carries another tag. Updates are skipped when free disk space drops below a limit (5 GB by default).
+The replaced image is deleted as soon as the new version works, unless a container still uses it or it carries another tag. Updates are skipped when free disk space drops below a limit (5 GB by default). **Clean up now** also deletes other untagged images that no container uses. Volumes are never deleted.
+
+## System packages
+
+A package is "easy" when installing it needs no reboot, restarts no running service, and brings in nothing that does. You can list packages that should never count as easy. The dashboard shows why each of the others is waiting.
+
+A full upgrade runs `apt-get dist-upgrade`, removes unused packages, clears the package cache and refreshes snaps if there are any. It shows first what would be removed, and stops if that list grows. It also stops before touching packages if a container could not be brought back.
 
 ## Restarting
 
@@ -71,11 +100,41 @@ These installs ignore rules, waiting times and the automatic-update switches. Th
 
 Limits: container detection relies on advisories the project publishes on GitHub, and on the image saying which version it is. Flaws in an image's base system are not checked. The Rules window of each image shows what is being compared.
 
-**What leaves the server:** package names and versions go to OSV.dev, project names to GitHub's API, and image names to their registries. The CISA list is a plain download.
+**What leaves the server:** package names and versions go to OSV.dev, project names to GitHub's API, and image names to their registries. The CISA list is a plain download. If you turn on Telegram, its messages contain the server's name and what was updated.
+
+## Telegram
+
+Create a bot with [@BotFather](https://t.me/BotFather), send it a message, then enter its token and your chat ID in Settings. You get a message when:
+
+- an update is waiting for you, once per version
+- containers, easy packages or critical fixes were installed automatically
+- an update failed or was rolled back
+- a critical fix is held back by a lock or a major version
+- the server needs a restart, a restart is held, or a full upgrade has finished
+- disk space is low
+
+Ordinary packages waiting for the button and unreachable vulnerability feeds are shown on the dashboard only.
 
 ## Activity
 
-Every action is kept with its log. **Changes only** shows what was really modified: containers with old and new version, edited compose files, packages (compared before and after, so failed installs are covered too), deleted images, restarts, and changes to rules and settings. Checks are kept for 90 days, changes for two years. Changes made outside Upkeep, for example with `apt` in a terminal, are not recorded.
+Every action is kept with its log, except critical checks that found nothing. **Changes only** shows what was really modified: containers with old and new version, edited compose files, packages (compared before and after, so failed installs are covered too), deleted images, restarts, and changes to rules and settings. Checks are kept for 90 days, changes for two years. Changes made outside Upkeep, for example with `apt` in a terminal, are not recorded.
+
+## What it does not update
+
+- Programs installed by hand or built from a git checkout
+- Apps with their own updater, such as Sonarr or Radarr in `/opt`
+- Containers started with `docker run` instead of Compose
+- Arch and other distributions without `apt`
+
+## Uninstall
+
+```bash
+sudo systemctl disable --now upkeep
+sudo rm -rf /opt/upkeep /etc/systemd/system/upkeep.service /etc/needrestart/conf.d/upkeep.conf
+sudo systemctl daemon-reload
+```
+
+Settings and history stay in `/etc/upkeep` and `/var/lib/upkeep` until you delete them too.
 
 ## Development
 
