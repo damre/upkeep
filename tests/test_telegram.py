@@ -15,26 +15,27 @@ def press(code, sender=42, chat=42): return {"id": "q", "from": {"id": sender}, 
 def jobs(e): return e.db.all("SELECT * FROM jobs")
 
 def test_button_restarts_once(e):
-    label, code = e.offer_restart(); assert label == "Restart now" and len(code) <= 64
+    code = e.offer_restart()["telegram"]; assert len(code) <= 64
     assert e.pressed(press(code))[1] and [j["kind"] for j in jobs(e)] == ["restart"] and json.loads(jobs(e)[0]["params"]) == {}
     e.db.run("DELETE FROM jobs"); assert "no longer works" in e.pressed(press(code))[0] and not jobs(e)
 
 def test_strangers_and_old_buttons_do_nothing(e, monkeypatch):
-    code = e.offer_restart()[1]
+    code = e.offer_restart()["telegram"]
     assert e.pressed(press(code, sender=9)) is None and e.pressed(press(code, chat=-5)) is None and e.pressed({"id": "q", "data": code}) is None
-    new = e.offer_restart()[1]; assert "no longer works" in e.pressed(press(code))[0] and "no longer works" in e.pressed(press(None))[0]
+    new = e.offer_restart()["telegram"]; assert "no longer works" in e.pressed(press(code))[0] and "no longer works" in e.pressed(press(None))[0]
     monkeypatch.setattr(system, "boot_id", lambda: "boot2"); assert "no longer works" in e.pressed(press(new))[0]
-    monkeypatch.setattr(system, "boot_id", lambda: "boot1"); e.db.set("restart_offer", {"code": new, "boot": "boot1", "at": time.time() - 8 * 86400})
+    monkeypatch.setattr(system, "boot_id", lambda: "boot1"); e.db.set("restart_offer", {"telegram": new, "boot": "boot1", "at": time.time() - 25 * 3600})
     assert "no longer works" in e.pressed(press(new))[0] and not jobs(e)
+    e.db.set("restart_offer", {"telegram": new, "boot": "boot1", "at": time.time() - 23 * 3600}); assert e.live_offer("telegram")
 
 @pytest.mark.parametrize("k,v", [("telegram_restart", False), ("telegram_enabled", False), ("telegram_chat", "-100123"), ("telegram_chat", "@group"), ("telegram_token", "")])
 def test_no_button_unless_private_and_on(e, k, v):
-    code = e.offer_restart()[1]; e.db.set(k, v); assert e.offer_restart() is None and e.live_offer() is None and e.listen() == 5
+    code = e.offer_restart()["telegram"]; e.db.set(k, v); assert e.offer_restart() is None and e.live_offer("telegram") is None and e.listen() == 5
     assert e.pressed(press(code)) is None or "no longer works" in e.pressed(press(code))[0]
     assert not jobs(e)
 
 def test_paused_or_busy_keeps_the_button(e):
-    code = e.offer_restart()[1]; e.db.set("paused", True); assert e.pressed(press(code)) == ("Upkeep is paused. Resume it in Settings first", False)
+    code = e.offer_restart()["telegram"]; e.db.set("paused", True); assert e.pressed(press(code)) == ("Upkeep is paused. Resume it in Settings first", False)
     e.db.set("paused", False); j = e.enqueue("full", "f"); assert "in progress" in e.pressed(press(code))[0]
     e.db.update("jobs", j, status="done"); assert e.pressed(press(code))[1] and len(jobs(e)) == 2
 

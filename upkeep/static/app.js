@@ -161,7 +161,7 @@ function vSettings() {
   <div class="card pad"><h2>ntfy</h2><br>${box("ntfy_enabled", "Send notifications", "The same messages as Telegram. You can use either or both.")}
     <div class="two">${field("ntfy_server", "Server", "ntfy.sh, or the address of your own server.")}${field("ntfy_topic", "Topic", "On ntfy.sh, anyone who knows the topic can read your messages, so pick a long random name.")}</div>
     <label class="f"><span>Access token (optional)</span><input name="ntfy_token" type="password" autocomplete="new-password" placeholder="${s.ntfy_token ? "Saved. Type to replace" : "Only for topics that need a login"}"></label>
-    <button type="button" data-act="ntfy">Send a test message</button> ${s.ntfy_token ? `<button type="button" data-act="ntfyforget">Remove token</button> ` : ""}<span class="small muted">Save first.</span></div>
+    ${box("ntfy_restart", "Restart button", "Adds Restart now to messages about a needed restart. ntfy cannot tell who pressed it, so anyone who can read the topic can restart the server. Use a private topic.")}<button type="button" data-act="ntfy">Send a test message</button> ${s.ntfy_token ? `<button type="button" data-act="ntfyforget">Remove token</button> ` : ""}<span class="small muted">Save first.</span></div>
   <button class="primary">Save settings</button></form>`;
 }
 const VIEWS = {containers: vContainers, system: vSystem, activity: vActivity, settings: vSettings};

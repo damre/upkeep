@@ -100,6 +100,7 @@ class Settings(Body):
     telegram_token: str | None = Field(None, pattern=r"^(\d+:[\w-]+)?$")
     telegram_chat: str | None = Field(None, pattern=r"^(-?\d+|@\w+)?$")
     telegram_restart: bool | None = None
+    ntfy_restart: bool | None = None
     paused: bool | None = None
     auto_full: bool | None = None
     full_cron: str | None = None

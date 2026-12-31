@@ -18,7 +18,7 @@ logger = logging.getLogger("upkeep")
 EXCLUSIVE = "kind IN ('full','restart') AND status IN ('queued','running','rebooting')"
 
 
-OFFER_LIFE = 7 * 86400  # how long a restart button in a message works
+OFFER_LIFE = 86400  # how long a restart button in a message works
 
 
 class Paused(CommandError):
@@ -759,50 +759,61 @@ class Engine:
     def notify(self, text: str, restart: bool = False):
         """restart: the message is about a needed restart, so offer a button for it."""
         host = socket.gethostname()
-        button = self.offer_restart() if restart else None
-        for name, err in (("Telegram", telegram.send(self.db, f"[{host}] {text}", button=button)),
-                          ("ntfy", ntfy.send(self.db, text, f"Upkeep on {host}"))):
+        offer = self.offer_restart() if restart else None
+        button = lambda channel: ("Restart now", offer[channel]) if offer and self.can_offer(channel) else None
+        for name, err in (("Telegram", telegram.send(self.db, f"[{host}] {text}", button=button("telegram"))),
+                          ("ntfy", ntfy.send(self.db, text, f"Upkeep on {host}", button=button("ntfy")))):
             if err:
                 logger.warning("%s: %s", name, err)
 
-    # ---- restart button in Telegram ----------------------------------------------------
-    def can_offer(self) -> bool:
+    # ---- restart button in messages ----------------------------------------------------
+    def can_offer(self, channel: str) -> bool:
+        if not (self.db.get(f"{channel}_enabled") and self.db.get(f"{channel}_restart")):
+            return False
+        if channel == "ntfy":
+            return bool(self.db.get("ntfy_server") and self.db.get("ntfy_topic"))
         # Private chats have the person's own ID. In a group, anyone could press the button
-        return bool(self.db.get("telegram_enabled") and self.db.get("telegram_restart") and self.db.get("telegram_token")
-                    and (self.db.get("telegram_chat") or "").isdigit())
+        return bool(self.db.get("telegram_token") and (self.db.get("telegram_chat") or "").isdigit())
 
-    def offer_restart(self) -> tuple[str, str] | None:
-        """A button that works once, for this boot only. A newer one replaces it."""
-        if not self.can_offer():
+    def offer_restart(self) -> dict | None:
+        """Buttons that work once, for this boot only. Newer ones replace them, and using one ends both."""
+        if not (self.can_offer("telegram") or self.can_offer("ntfy")):
             return None
-        code = "restart:" + secrets.token_urlsafe(24)
-        self.db.set("restart_offer", {"code": code, "boot": system.boot_id(), "at": time.time()})
-        return "Restart now", code
+        now = time.time()
+        o = {"telegram": "restart:" + secrets.token_urlsafe(24), "ntfy": "upkeep-" + secrets.token_urlsafe(24),
+             "since": str(int(now)), "boot": system.boot_id(), "at": now}
+        self.db.set("restart_offer", o)
+        return o
 
-    def live_offer(self) -> dict | None:
+    def live_offer(self, channel: str) -> dict | None:
         o = self.db.get("restart_offer")
-        if o and self.can_offer() and o["boot"] == system.boot_id() and 0 <= time.time() - o["at"] < OFFER_LIFE:
+        if o and o.get(channel) and self.can_offer(channel) and o["boot"] == system.boot_id() \
+                and 0 <= time.time() - o["at"] < OFFER_LIFE:
             return o
         return None
 
-    def pressed(self, q: dict) -> tuple[str, bool] | None:
-        """Handle a button press. Returns (reply, remove the button), or None to ignore a stranger."""
-        chat = self.db.get("telegram_chat")
-        if str((q.get("from") or {}).get("id")) != chat or str(((q.get("message") or {}).get("chat") or {}).get("id")) != chat:
-            return None
-        o = self.live_offer()
-        if not o or not secrets.compare_digest(str(q.get("data")).encode(), o["code"].encode()):
-            return "This button no longer works. Open Upkeep to restart", True
+    def use_offer(self, where: str) -> tuple[str, bool]:
+        """Restart because a button was pressed. Returns (reply, whether it was accepted)."""
         try:
-            self.enqueue("restart", "Restart the server (from Telegram)")
+            self.enqueue("restart", f"Restart the server (from {where})")
         except (Paused, Busy) as e:
             return str(e), False
         self.db.set("restart_offer", None)
         return "Restarting the server as soon as it is safe", True
 
+    def pressed(self, q: dict) -> tuple[str, bool] | None:
+        """Handle a press in Telegram. Returns (reply, remove the button), or None to ignore a stranger."""
+        chat = self.db.get("telegram_chat")
+        if str((q.get("from") or {}).get("id")) != chat or str(((q.get("message") or {}).get("chat") or {}).get("id")) != chat:
+            return None
+        o = self.live_offer("telegram")
+        if not o or not secrets.compare_digest(str(q.get("data")).encode(), o["telegram"].encode()):
+            return "This button no longer works. Open Upkeep to restart", True
+        return self.use_offer("Telegram")
+
     def listen(self, wait: int = 25) -> float:
-        """Look for a press while a button is waiting. Returns how long to rest before the next look."""
-        if not self.live_offer():
+        """Look for a press in Telegram while a button is waiting. Returns how long to rest before the next look."""
+        if not self.live_offer("telegram"):
             return 5
         token = self.db.get("telegram_token")
         if self.heard[0] != token:
@@ -817,6 +828,22 @@ class Engine:
             if q and (reply := self.pressed(q)):
                 telegram.answer(token, q, *reply)
         return 0
+
+    def listen_ntfy(self, wait: float = 120) -> float:
+        """The same for ntfy. Only someone who can read the message knows the button's topic."""
+        if not (o := self.live_offer("ntfy")):
+            return 5
+        mid, err = ntfy.press(self.db, o["ntfy"], o["since"], wait)
+        if err:
+            logger.warning("ntfy button: %s", err)
+            return 60
+        now = self.live_offer("ntfy")
+        if mid and now and now["ntfy"] == o["ntfy"]:  # still the current button
+            self.db.set("restart_offer", {**now, "since": mid})  # never act on the same press twice
+            text, ok = self.use_offer("ntfy")
+            if not ok:
+                self.notify(f"Not restarted. {text}", restart=True)
+        return 1
 
     def run_job(self, jid: int):
         job = self.db.one("SELECT * FROM jobs WHERE id=?", jid)
@@ -1122,14 +1149,15 @@ class Engine:
                 except Exception:
                     logger.exception("Scheduler error")
 
-        def ears():
+        def ears(listen):
             while True:
                 try:
-                    rest = self.listen()
+                    rest = listen()
                 except Exception:
-                    logger.exception("Telegram button error")
+                    logger.exception("Restart button error")
                     rest = 60
                 time.sleep(rest)
         threading.Thread(target=worker, daemon=True).start()
-        threading.Thread(target=ears, daemon=True).start()
+        for listen in (self.listen, self.listen_ntfy):
+            threading.Thread(target=ears, args=(listen,), daemon=True).start()
         threading.Thread(target=clock, daemon=True).start()
