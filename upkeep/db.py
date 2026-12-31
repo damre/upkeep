@@ -43,7 +43,7 @@ DEFAULTS = {
     "critical_watch": EXPOSED,
     "rollback": True, "health_timeout": 180, "prune_images": True, "min_free_gb": 5,
     "restart_blockers": "restic-backup.service apt-daily.service apt-daily-upgrade.service", "snap_refresh": True,
-    "telegram_enabled": False, "telegram_token": "", "telegram_chat": "",
+    "telegram_enabled": False, "telegram_token": "", "telegram_chat": "", "telegram_restart": False,
     "auto_full": False, "full_cron": "0 3 * * 0", "full_always_restart": False,
     "paused": False, "ntfy_enabled": False, "ntfy_server": "https://ntfy.sh", "ntfy_topic": "", "ntfy_token": "",
 }

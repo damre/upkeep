@@ -1,6 +1,6 @@
 """Checks, upgrades and the single job queue that runs them one at a time."""
 from __future__ import annotations
-import contextlib, json, logging, os, queue, socket, threading, time, traceback
+import contextlib, json, logging, os, queue, secrets, socket, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +16,9 @@ ERRORS = (CommandError, cf.ComposeError, RegistryError)
 POLICY = ("rule", "lock", "cron", "min_age")
 logger = logging.getLogger("upkeep")
 EXCLUSIVE = "kind IN ('full','restart') AND status IN ('queued','running','rebooting')"
+
+
+OFFER_LIFE = 7 * 86400  # how long a restart button in a message works
 
 
 class Paused(CommandError):
@@ -44,6 +47,7 @@ class Engine:
         self.settle = 10.0
         self.full_seen: float | None = None
         self.clear_wait, self.clear_poll = 7200.0, 30.0
+        self.heard = ("", 0)  # bot token and the next Telegram update to ask for
         self.job: int | None = None  # the job being run, which changes are recorded against
         self.make_registry = Registry
         self.security = Security(db)
@@ -502,7 +506,7 @@ class Engine:
             self.read_system()
         self.db.set("critical_status", {"checked": time.time(), "errors": errors})
         if news or bad:
-            self.notify("\n\n".join(news + bad))
+            self.notify("\n\n".join(news + bad), restart=any("NOT ACTIVE until" in n for n in news))
         if not (news or bad or errors) and auto:
             return "quiet", ""
         text = "; ".join(x.splitlines()[0] for x in news + bad + errors) or "No critical fixes waiting"
@@ -752,12 +756,67 @@ class Engine:
             self.q.put(jid)
         return jid
 
-    def notify(self, text: str):
+    def notify(self, text: str, restart: bool = False):
+        """restart: the message is about a needed restart, so offer a button for it."""
         host = socket.gethostname()
-        for name, err in (("Telegram", telegram.send(self.db, f"[{host}] {text}")),
+        button = self.offer_restart() if restart else None
+        for name, err in (("Telegram", telegram.send(self.db, f"[{host}] {text}", button=button)),
                           ("ntfy", ntfy.send(self.db, text, f"Upkeep on {host}"))):
             if err:
                 logger.warning("%s: %s", name, err)
+
+    # ---- restart button in Telegram ----------------------------------------------------
+    def can_offer(self) -> bool:
+        # Private chats have the person's own ID. In a group, anyone could press the button
+        return bool(self.db.get("telegram_enabled") and self.db.get("telegram_restart") and self.db.get("telegram_token")
+                    and (self.db.get("telegram_chat") or "").isdigit())
+
+    def offer_restart(self) -> tuple[str, str] | None:
+        """A button that works once, for this boot only. A newer one replaces it."""
+        if not self.can_offer():
+            return None
+        code = "restart:" + secrets.token_urlsafe(24)
+        self.db.set("restart_offer", {"code": code, "boot": system.boot_id(), "at": time.time()})
+        return "Restart now", code
+
+    def live_offer(self) -> dict | None:
+        o = self.db.get("restart_offer")
+        if o and self.can_offer() and o["boot"] == system.boot_id() and 0 <= time.time() - o["at"] < OFFER_LIFE:
+            return o
+        return None
+
+    def pressed(self, q: dict) -> tuple[str, bool] | None:
+        """Handle a button press. Returns (reply, remove the button), or None to ignore a stranger."""
+        chat = self.db.get("telegram_chat")
+        if str((q.get("from") or {}).get("id")) != chat or str(((q.get("message") or {}).get("chat") or {}).get("id")) != chat:
+            return None
+        o = self.live_offer()
+        if not o or not secrets.compare_digest(str(q.get("data")).encode(), o["code"].encode()):
+            return "This button no longer works. Open Upkeep to restart", True
+        try:
+            self.enqueue("restart", "Restart the server (from Telegram)")
+        except (Paused, Busy) as e:
+            return str(e), False
+        self.db.set("restart_offer", None)
+        return "Restarting the server as soon as it is safe", True
+
+    def listen(self, wait: int = 25) -> float:
+        """Look for a press while a button is waiting. Returns how long to rest before the next look."""
+        if not self.live_offer():
+            return 5
+        token = self.db.get("telegram_token")
+        if self.heard[0] != token:
+            self.heard = (token, 0)
+        found, err = telegram.presses(token, self.heard[1], wait)
+        if err:
+            logger.warning("Telegram button: %s", err)
+            return 60
+        for u in found:
+            self.heard = (token, u["update_id"] + 1)
+            q = u.get("callback_query")
+            if q and (reply := self.pressed(q)):
+                telegram.answer(token, q, *reply)
+        return 0
 
     def run_job(self, jid: int):
         job = self.db.one("SELECT * FROM jobs WHERE id=?", jid)
@@ -820,7 +879,7 @@ class Engine:
                 bad.append(str(e))
                 log(f"Packages: {e}")
         if news or (auto and bad):
-            self.notify("\n\n".join(news or bad))
+            self.notify("\n\n".join(news or bad), restart=any(n.startswith("Restart needed") for n in news))
         return ("failed" if bad else "done"), "; ".join(out + bad)
 
     def _new_updates(self) -> list[str]:
@@ -884,7 +943,7 @@ class Engine:
             summary += f". Restart needed: {why}"
             self.wait_until_clear(log)  # a backup may have started meanwhile. If it never ends, the restart is held
         if not reboot:
-            self.notify(f"Full upgrade finished. {summary}")
+            self.notify(f"Full upgrade finished. {summary}", restart=bool(system.reboot_required()))
             return "done", summary
         log("Restarting the server")
         return self._restart(log, jid, summary)
@@ -928,7 +987,7 @@ class Engine:
             text = "Restart held because " + "; ".join(why)
             log(text)
             self.db.set("held_restart", {"why": why, "since": time.time()})
-            self.notify(f"{summary}. {text}. Open Upkeep to restart when it is done")
+            self.notify(f"{summary}. {text}. Restart when it is done", restart=True)
             return "held", f"{summary}. {text}"
         if why:
             log("Restarting anyway, although " + "; ".join(why))
@@ -1062,5 +1121,15 @@ class Engine:
                     self.forget_old()
                 except Exception:
                     logger.exception("Scheduler error")
+
+        def ears():
+            while True:
+                try:
+                    rest = self.listen()
+                except Exception:
+                    logger.exception("Telegram button error")
+                    rest = 60
+                time.sleep(rest)
         threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=ears, daemon=True).start()
         threading.Thread(target=clock, daemon=True).start()

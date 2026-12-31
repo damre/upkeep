@@ -83,7 +83,7 @@ def world(tmp_path, monkeypatch):
     e.db.set("health_timeout", 1)
     e.db.set("min_free_gb", 0)
     monkeypatch.setattr(system, "restart_blockers", lambda s: list(w.blockers)); w.blockers = []
-    w.sent = []; e.notify = w.sent.append
+    w.sent = []; w.asked = []; e.notify = lambda t, restart=False: (w.sent.append(t), w.asked.append(restart))
     w.e = e
     w.add = lambda p, depth=2: e.db.run("INSERT INTO sources(path,kind,depth) VALUES(?,?,?)", str(p), "folder" if Path(p).is_dir() else "file", depth)
     w.img = lambda s: next(i for i in e.images() if i["service"] == s)

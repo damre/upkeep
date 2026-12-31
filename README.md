@@ -144,6 +144,7 @@ Derivatives such as Manjaro are not supported. When an upgrade brings a new Pyth
 Use either or both, and set them up in Settings:
 
 - **Telegram:** create a bot with [@BotFather](https://t.me/BotFather), send it a message, then enter its token and your chat ID.
+  - **Restart button** (off by default): messages about a needed or held restart get a **Restart now** button. It follows the same rules as the button in Upkeep: it waits for the current job, and is held while a backup or another listed service is running. It works once, only until the server restarts and for 7 days at most, and only for you in a private chat with the bot, not in groups. Anyone who can use your Telegram account can press it. Upkeep asks Telegram for presses only while a button is waiting, so nothing has to be open to the internet. Give each server its own bot, and do not use one that another program reads messages from.
 - **ntfy:** enter a topic, and subscribe to it in the [ntfy](https://ntfy.sh) app. It uses ntfy.sh unless you enter your own server. On ntfy.sh anyone who knows the topic can read the messages, so pick a long random name or protect it with an access token.
 
 You get a message when:
